@@ -1,0 +1,11 @@
+{
+  "name": "slizm-pet",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "scene": "node Scene/bundle.mjs",
+    "test": "node Tests/motion.mjs && node Tests/neck.mjs && node Tests/scene.mjs"
+  },
+  "dependencies": {"three": "0.187.0"},
+  "devDependencies": {"esbuild": "0.25.12", "playwright": "1.56.1", "pngjs": "7.0.0"}
+}
