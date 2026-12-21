@@ -7,5 +7,18 @@
   <link rel="stylesheet" href="panels.css">
   <script defer src="panels.js"></script>
 </head>
-<body class="bubble"><main aria-label="当前任务"></main></body>
+<body class="bubble">
+  <svg class="chrome" aria-hidden="true">
+    <defs>
+      <linearGradient id="bubble-sheen" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0%" stop-color="#fff" stop-opacity="var(--sheen)"/>
+        <stop offset="100%" stop-color="#fff" stop-opacity="0"/>
+      </linearGradient>
+    </defs>
+    <path class="shell-fill"/>
+    <path class="shell-sheen" fill="url(#bubble-sheen)"/>
+    <path class="shell-rim" fill="none"/>
+  </svg>
+  <main aria-label="当前任务"></main>
+</body>
 </html>

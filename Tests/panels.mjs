@@ -13,7 +13,7 @@ const items=['Codex','agy CLI','Antigravity','Codex CLI'].map((agent,i)=>({
   ended:i===3,fromLog:i===3
 }));
 try{
-  for(const [type,width,height] of [['tasks',410,390],['tasks',340,250],['bubble',244,154]]){
+  for(const [type,width,height] of [['tasks',410,390],['tasks',340,250],['bubble',248,164]]){
     const page=await browser.newPage({viewport:{width,height},reducedMotion:'reduce'});
     const errors=[];
     page.on('pageerror',err=>errors.push(err.message));
@@ -43,7 +43,7 @@ try{
     }else{
       await page.evaluate(()=>{data.items[2].count=24;return refresh()});
       assert(await page.getByText('Antigravity ×24').isVisible());
-      assert(await page.evaluate(()=>document.querySelector('main').scrollHeight===144));
+      assert(await page.evaluate(()=>document.querySelector('main').scrollHeight===136));
       await page.evaluate(()=>{data.items=[];data.preview='drawing';return refresh()});
       assert(await page.locator('button').isDisabled());
     }

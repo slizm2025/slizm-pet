@@ -1,4 +1,4 @@
-import {createElement, Terminal, CodeXml, Triangle, Command, PlayCircle, Clock, ChevronRight,
+import {createElement, Terminal, CodeXml, Triangle, Command, PlayCircle, Clock,
   LockKeyhole, MessageCircle, CircleCheck, CircleAlert, Pause, Sparkles, Hand, BookOpen,
   Search, Palette, Send, ListChecks, Moon, Coffee, ExternalLink, SquareTerminal} from 'lucide';
 
@@ -15,7 +15,44 @@ const icon=shape=>createElement(shape,{'aria-hidden':true});
 function text(cls,value){
   const span=document.createElement('span');span.className=cls;span.textContent=value;return span;
 }
-let timer,revision=0;
+let timer,revision=0,tailX=null,below=false;
+function contourPath(w,h,rows){
+  const bx=9,by=below?14:8,bw=Math.max(40,w-18),bh=Math.max(36,h-22);
+  const r=Math.min(rows===1?19:17,bh/2,bw/2);
+  const x0=bx,y0=by,x1=bx+bw,y1=by+bh;
+  const tx=Math.min(x1-r-10,Math.max(x0+r+10,tailX??w/2));
+  if(below){
+    return [
+      `M ${tx-10} ${y0}`,
+      `C ${tx-4} ${y0} ${tx-3} ${y0-6} ${tx} ${y0-6}`,
+      `C ${tx+3} ${y0-6} ${tx+4} ${y0} ${tx+10} ${y0}`,
+      `L ${x1-r} ${y0} A ${r} ${r} 0 0 1 ${x1} ${y0+r}`,
+      `L ${x1} ${y1-r} A ${r} ${r} 0 0 1 ${x1-r} ${y1}`,
+      `L ${x0+r} ${y1} A ${r} ${r} 0 0 1 ${x0} ${y1-r}`,
+      `L ${x0} ${y0+r} A ${r} ${r} 0 0 1 ${x0+r} ${y0} Z`
+    ].join(' ');
+  }
+  return [
+    `M ${tx+10} ${y1}`,
+    `C ${tx+4} ${y1} ${tx+3} ${y1+6} ${tx} ${y1+6}`,
+    `C ${tx-3} ${y1+6} ${tx-4} ${y1} ${tx-10} ${y1}`,
+    `L ${x0+r} ${y1} A ${r} ${r} 0 0 1 ${x0} ${y1-r}`,
+    `L ${x0} ${y0+r} A ${r} ${r} 0 0 1 ${x0+r} ${y0}`,
+    `L ${x1-r} ${y0} A ${r} ${r} 0 0 1 ${x1} ${y0+r}`,
+    `L ${x1} ${y1-r} A ${r} ${r} 0 0 1 ${x1-r} ${y1} Z`
+  ].join(' ');
+}
+function drawShell(){
+  if(tasks)return;
+  const svg=document.querySelector('.chrome');
+  if(!svg)return;
+  const w=innerWidth||248,rows=Math.max(1,list.children.length),h=Math.max(28+34*rows,innerHeight||62);
+  document.body.classList.toggle('below',below);
+  svg.setAttribute('viewBox',`0 0 ${w} ${h}`);
+  const d=contourPath(w,h,rows);
+  for(const path of svg.querySelectorAll('path'))path.setAttribute('d',d);
+}
+window.placeTail=(x,isBelow)=>{tailX=x;below=!!isBelow;drawShell()};
 function elapsed(task){
   const seconds=Math.floor(Math.max(0,(task.ended?task.updatedAt:Date.now()/1000)-task.started));
   const pad=v=>String(v).padStart(2,'0');
@@ -31,7 +68,8 @@ function render(task,icons){
   if(icons[agent]){const img=new Image();img.alt='';img.src=icons[agent];art.append(img)}
   else art.append(icon(symbols[agent]||Command));
   const status=text('status',title);status.prepend(icon(shape));
-  const name=text('agent',count>1?`${agent} ×${count}`:agent);
+  const name=text('agent',agent);
+  if(count>1)name.append(text('count',count>99?' 99+':` ×${count}`));
   row.append(art);
   if(tasks){
     const heading=text('heading','');
@@ -44,7 +82,7 @@ function render(task,icons){
     row.append(body,icon(cli?Terminal:ExternalLink));
     row.title=cli?'在原终端中继续':`打开 ${agent}`;
   }else{
-    row.append(name,status,icon(ChevronRight));
+    row.append(name,status);
     row.title=preview?'动作预览':cli||count>1?'打开任务面板':`打开 ${agent}`;
   }
   row.disabled=preview;
@@ -60,8 +98,9 @@ function render(task,icons){
 
 window.refresh=async()=>{
   const seq=++revision;
-  const {items,icons,preview,quiet}=await invoke('activities');
+  const {items,icons,preview,quiet,tail}=await invoke('activities');
   if(seq!==revision)return;
+  if(!tasks&&tail){tailX=tail.x;below=!!tail.below}
   document.body.classList.toggle('quiet',quiet);
   if(!tasks&&!items.length&&preview)items.push({agent:'预览',phase:preview});
   if(tasks){
@@ -72,7 +111,9 @@ window.refresh=async()=>{
   const active=document.activeElement?.task,scroll=list.scrollTop;
   const rows=items.map(item=>render(item,icons));
   list.replaceChildren(...rows);list.scrollTop=scroll;
+  drawShell();
   if(active)rows.find(r=>r.task.agent===active.agent&&r.task.id===active.id)?.focus({preventScroll:true});
 };
 if(tasks)setInterval(tick,1000);
+else addEventListener('resize',drawShell);
 window.refresh();

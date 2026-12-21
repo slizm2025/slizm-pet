@@ -26,7 +26,8 @@ try{
   assert.equal(await page.locator('canvas').getAttribute('aria-label'),'SlizmPet');
   await page.waitForFunction(()=>window.pet,{},{timeout:12000});
   assert.equal(await page.evaluate(()=>pet.status().bones),skin==='Fortune'?23:20);
-  await page.evaluate(()=>{document.body.classList.remove('preview');pet.update({state:'idle',snow:false})});
+  const before=await page.evaluate(()=>{document.body.classList.remove('preview');pet.update({state:'idle',snow:false});return pet.status().time});
+  await page.waitForFunction(t=>pet.status().time>t,before);
   const shot=async name=>page.screenshot({path:`${path}/${skin}-${width}-${name}.png`,omitBackground:true});
   const idle=inspect(await shot('idle'));
   if(width===620){

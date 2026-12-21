@@ -33,6 +33,7 @@ struct Pet {
     gaze: (i32, i32),
     docked: bool,
     sleeping: bool,
+    hidden: bool,
     drag: Option<Drag>,
     mask: [u8; 512],
     inside: bool,
@@ -52,6 +53,7 @@ impl Default for Pet {
             gaze: (0, 0),
             docked: false,
             sleeping: false,
+            hidden: false,
             drag: None,
             mask: [0; 512],
             inside: false,
@@ -308,6 +310,7 @@ fn action(app: &AppHandle, id: &str) -> Result<()> {
             settings: pet.settings.clone(),
             view: std::mem::take(&mut pet.view),
             probing: pet.probing,
+            hidden: true,
             ..Pet::default()
         };
         drop(pet);
@@ -414,6 +417,7 @@ fn resume(app: &AppHandle) -> Result<()> {
     create(app)?;
     let state = app.state::<State>();
     let mut pet = state.lock().unwrap();
+    pet.hidden = false;
     pet.sleeping = false;
     pet.ignoring = true;
     pet.inside = false;
@@ -481,13 +485,17 @@ fn follow_pointer(app: AppHandle) {
                 let delay = if let Some(w) = handle.get_webview_window("pet") {
                     let state = handle.state::<State>();
                     let mut pet = state.lock().unwrap();
-                    if let Err(e) = pet.tick(&w) {
-                        eprintln!("Pointer: {e}");
-                    }
-                    if pet.drag.is_some() || pet.inside {
-                        16
+                    if pet.hidden {
+                        250
                     } else {
-                        40
+                        if let Err(e) = pet.tick(&w) {
+                            eprintln!("Pointer: {e}");
+                        }
+                        if pet.drag.is_some() || pet.inside {
+                            16
+                        } else {
+                            40
+                        }
                     }
                 } else {
                     250

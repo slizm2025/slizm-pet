@@ -126,9 +126,9 @@ impl Rect {
     }
 
     pub fn bubble(self, pet: Rect, count: usize, scale: f64) -> Rect {
-        let width = 244. * scale;
-        let height = (10. + 36. * count as f64) * scale;
-        let gap = 4. * scale;
+        let width = 248. * scale;
+        let height = (28. + 34. * count as f64) * scale;
+        let gap = 2. * scale;
         let above = pet.y - height - gap;
         self.clamp(Rect {
             x: pet.center().x - width / 2.,

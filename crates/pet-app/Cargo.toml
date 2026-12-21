@@ -24,7 +24,7 @@ objc2-app-kit = { version = "0.3", default-features = false, features = ["NSWork
 objc2-foundation = { version = "0.3", default-features = false, features = ["NSURL", "NSString", "NSArray", "NSData", "NSDictionary"] }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { workspace = true, features = ["Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_System_Threading", "Win32_Graphics_Gdi"] }
+windows-sys = { workspace = true, features = ["Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_System_Threading", "Win32_System_Registry", "Win32_Graphics_Gdi"] }
 
 [features]
 probe = ["dep:tempfile"]

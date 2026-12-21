@@ -1,6 +1,8 @@
 use super::*;
 use pet_core::sessions::Task;
 
+static TAIL: Mutex<Option<(f64, bool)>> = Mutex::new(None);
+
 pub fn tasks(app: &AppHandle) -> Result<()> {
     if let Some(w) = app.get_webview_window("tasks") {
         w.unminimize()?;
@@ -46,6 +48,10 @@ pub fn follow(w: &WebviewWindow, frame: Rect, count: usize, resize: bool) -> Res
         } else {
             move_to(&b, Point::new(rect.x, rect.y))?;
         }
+        let tail_x = (frame.center().x - rect.x) / scale;
+        let below = rect.y >= frame.y;
+        *TAIL.lock().unwrap() = Some((tail_x, below));
+        let _ = b.eval(format!("window.placeTail?.({tail_x:.1},{below})"));
     }
     Ok(())
 }
@@ -72,7 +78,7 @@ pub fn sync(app: &AppHandle) -> Result<()> {
     let b = match bubble {
         Some(b) => b,
         None => WebviewWindowBuilder::new(app, "bubble", WebviewUrl::App("bubble.html".into()))
-            .inner_size(244., 10. + 36. * count as f64)
+            .inner_size(248., 28. + 34. * count as f64)
             .title("SlizmPet · 活动")
             .transparent(true)
             .decorations(false)
@@ -114,7 +120,9 @@ pub fn activities(window: WebviewWindow, state: tauri::State<State>) -> serde_js
             );
         }
     }
-    serde_json::json!({"items":items,"icons":icons,"quiet":pet.settings.quiet,"preview":pet.preview})
+    let tail = (*TAIL.lock().unwrap())
+        .map(|(x, below)| serde_json::json!({"x":x,"below":below}));
+    serde_json::json!({"items":items,"icons":icons,"quiet":pet.settings.quiet,"preview":pet.preview,"tail":tail})
 }
 
 pub fn activate(app: &AppHandle, task: Option<Task>, list: bool) -> Result<&'static str> {
