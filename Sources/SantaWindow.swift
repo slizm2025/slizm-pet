@@ -44,6 +44,9 @@ final class SantaWindowController: NSObject, NSMenuDelegate {
 
     private var petScale: CGFloat
     private var showsActivity: Bool
+    private var soundsEnabled = UserDefaults.standard.object(forKey: "slizmpet.sounds") as? Bool ?? true
+    private var notifications = SessionNotifications()
+    private lazy var chime = Bundle.main.url(forResource: "Chime", withExtension: "wav").flatMap { NSSound(contentsOf: $0, byReference: false) }
     private var activeSkin: PetSkin
 
     init(store: SantaStateStore) {
@@ -121,6 +124,9 @@ final class SantaWindowController: NSObject, NSMenuDelegate {
             guard let self = self else { return }
             self.canvas.display(snap, dual: self.store.simultaneousWork)
             self.tasks.update(self.store.sessions)
+            if self.notifications.update(self.store.sessions, now: Date().timeIntervalSince1970), self.soundsEnabled {
+                self.chime?.play()
+            }
             if let dock = self.dock {
                 if self.store.isManualPreview || self.store.sessions.contains(where: { dock.sessions[$0.key] != $0.started }) {
                     self.expand()
@@ -338,11 +344,11 @@ final class SantaWindowController: NSObject, NSMenuDelegate {
 
     private func updateStatusButtonIcon() {
         guard let button = statusItem?.button else { return }
-        if let path = activeSkin.statusIconPath, let portrait = NSImage(contentsOfFile: path) {
-            portrait.size = NSSize(width: 19, height: 18)
+        if let url = Bundle.main.url(forResource: "Tray", withExtension: "png"), let portrait = NSImage(contentsOf: url) {
+            portrait.size = NSSize(width: 20, height: 20)
             button.image = portrait
         } else {
-            button.image = NSImage(systemSymbolName: "gift.fill", accessibilityDescription: activeSkin.shortName)
+            button.image = NSApp.applicationIconImage
         }
         updateStatusTip()
     }
@@ -444,9 +450,13 @@ final class SantaWindowController: NSObject, NSMenuDelegate {
             #selector(handleToggleSnow), to: settings, checked: canvas.showSnow)
         add("减少动态效果", "figure.stand", #selector(handleQuiet), to: settings, checked: canvas.quiet)
         settings.addItem(.sectionHeader(title: "任务与监听"))
+        add("声音通知", "speaker.wave.1", #selector(handleSounds), to: settings, checked: soundsEnabled)
         add("任务期间显示气泡", "bubble.left", #selector(handleToggleBubble), to: settings, checked: showsActivity)
         let logs = add("Codex 本地日志兜底", "doc.text", #selector(handleLogs), to: settings, checked: store.logsEnabled)
         logs.toolTip = "Hook 中断时，从近期 Codex 会话日志补充状态，不保存对话内容。"
+        add("Antigravity 本地日志兜底", "doc.text", #selector(handleAGLogs), to: settings, checked: store.agLogsEnabled)
+        add("安装或更新 Antigravity Hook", "arrow.down.to.line", #selector(installAG), to: settings)
+        add("卸载 Antigravity Hook", "trash", #selector(removeAG), to: settings)
         add("重置位置", "scope", #selector(handleResetPos), to: menu)
         if panel.isVisible { add("暂时隐藏", "eye.slash", #selector(handleToggleVisibility), to: menu) }
         menu.addItem(.separator())
@@ -467,8 +477,34 @@ final class SantaWindowController: NSObject, NSMenuDelegate {
         tasks.show(near: panel.frame, screen: panel.screen, tasks: store.sessions)
     }
 
+    @objc private func handleSounds() {
+        soundsEnabled.toggle()
+        UserDefaults.standard.set(soundsEnabled, forKey: "slizmpet.sounds")
+        if !soundsEnabled { chime?.stop() }
+    }
+
     @objc private func handleLogs() {
         store.toggleLogs()
+    }
+
+    @objc private func handleAGLogs() { store.toggleLogs(antigravity: true) }
+    @objc private func installAG() { configureAG(install: true) }
+    @objc private func removeAG() { configureAG(install: false) }
+
+    private func configureAG(install: Bool) {
+        let task = Process(), errors = Pipe(), alert = NSAlert()
+        task.executableURL = Bundle.main.executableURL?.deletingLastPathComponent().appendingPathComponent("santa-hook")
+        task.arguments = [install ? "--install" : "--uninstall"]
+        task.standardError = errors
+        alert.messageText = "Antigravity Hook"
+        do {
+            try task.run()
+            task.waitUntilExit()
+            alert.informativeText = task.terminationStatus == 0
+                ? (install ? "已安装，请重启 Antigravity 或 agy。" : "已卸载，请重启 Antigravity 或 agy。")
+                : String(decoding: errors.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        } catch { alert.informativeText = error.localizedDescription }
+        alert.runModal()
     }
 
     @objc private func handleSwitchSkin(_ sender: NSMenuItem) {
@@ -482,7 +518,7 @@ final class SantaWindowController: NSObject, NSMenuDelegate {
         canvas.skin = nextSkin
         canvas.setAccessibilityLabel(nextSkin.accessibilityName)
         store.refreshLabelForSkin()
-        updateStatusButtonIcon()
+        updateStatusTip()
         syncBubble()
     }
 

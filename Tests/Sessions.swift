@@ -28,6 +28,29 @@ struct Sessions {
                        project: session == id ? "SlizmPet" : session == second ? "Studio" : "winter-garden-design-system", turn: "turn2")
         }
         let encoder = JSONEncoder()
+        let agLogs = SessionLogMonitor(root: dir, antigravity: true)
+        let transcript = dir.appendingPathComponent("antigravity-cli/brain/\(id)/.system_generated/logs/transcript.jsonl")
+        try fm.createDirectory(at: transcript.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let stamp = ISO8601DateFormatter().string(from: date)
+        let rows = """
+        {"type":"USER_INPUT","status":"DONE","created_at":"\(stamp)","step_index":1}
+        {"type":"PLANNER_RESPONSE","status":"DONE","created_at":"\(stamp)","step_index":2,"tool_calls":[{"name":"edit_file"}]}
+        {"type":"PLANNER_RESPONSE","status":"DONE","created_at":"\(stamp)","step_index":3}
+        """
+        try Data((rows + "\n").utf8).write(to: transcript)
+        let batch = agLogs.scan(now: date)
+        precondition(batch.map(\.state) == ["thinking", "coding", "celebrate"] && batch.allSatisfy { $0.client == .cli })
+        precondition(agLogs.scan(now: date).isEmpty)
+        let isolated = SantaStateStore(file: a, clock: { now })
+        isolated.tick(logs: batch, source: .antigravity)
+        precondition(isolated.sessions.first?.key.agent == .agyCLI && isolated.current.phase == .celebrate)
+        var sound = SessionNotifications()
+        precondition(!sound.update(isolated.sessions, now: now))
+        let pendingSound = event(second, "PermissionRequest", "idle", "等待授权", 2)
+        isolated.tick(logs: [pendingSound])
+        precondition(sound.update(isolated.sessions, now: now + 2))
+        precondition(!sound.update(isolated.sessions, now: now + 6))
+        try fm.removeItem(at: dir.appendingPathComponent("antigravity-cli"))
         store.start()
         defer { store.stop() }
         var data = Data()
@@ -98,7 +121,7 @@ struct Sessions {
         let folder = dir.appendingPathComponent(formatter.string(from: date))
         try fm.createDirectory(at: folder, withIntermediateDirectories: true)
         let url = folder.appendingPathComponent("rollout-\(id).jsonl")
-        let monitor = CodexLogMonitor(root: dir)
+        let monitor = SessionLogMonitor(root: dir)
         func row(_ type: String, _ payload: [String: String]) throws -> Data {
             var line = try JSONSerialization.data(withJSONObject: ["timestamp": ISO8601DateFormatter().string(from: date), "type": type, "payload": payload])
             line.append(10); return line

@@ -7,6 +7,7 @@ mod platform;
 #[cfg(feature = "probe")]
 mod probe;
 mod settings;
+mod sound;
 
 use geometry::{cursor, move_to, work_area, Drag, Point, Rect, SIDE};
 use pet_core::{monitor::Monitor, sessions::View};
@@ -25,6 +26,7 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 type State = Mutex<Pet>;
 
 struct Pet {
+    hook_message: Option<String>,
     settings: Settings,
     preview: Option<&'static str>,
     view: View,
@@ -45,6 +47,7 @@ struct Pet {
 impl Default for Pet {
     fn default() -> Self {
         Self {
+            hook_message: None,
             settings: Settings::default(),
             preview: None,
             view: View::default(),
@@ -266,6 +269,23 @@ fn action(app: &AppHandle, id: &str) -> Result<()> {
     }
     let state = app.state::<State>();
     let window = app.get_webview_window("pet");
+    if matches!(id, "ag-install" | "ag-remove") {
+        if state.lock().unwrap().probing {
+            return Ok(());
+        }
+        let root = std::env::home_dir()
+            .ok_or("找不到用户目录")?
+            .join(".gemini");
+        let binary = include_bytes!(concat!(env!("OUT_DIR"), "/native-hook"));
+        let install = id == "ag-install";
+        let result = pet_core::native_hook::configure(&root, install.then_some(binary.as_slice()));
+        state.lock().unwrap().hook_message = Some(match result {
+            Ok(()) if install => "已安装，请重启 Antigravity 或 agy".into(),
+            Ok(()) => "已卸载，请重启 Antigravity 或 agy".into(),
+            Err(e) => format!("Hook 操作失败：{e}"),
+        });
+        return menu::refresh(app);
+    }
     if id == "tasks" {
         return panels::tasks(app);
     }
@@ -327,6 +347,8 @@ fn action(app: &AppHandle, id: &str) -> Result<()> {
         "snow" => pet.settings.snow ^= true,
         "bubble" => pet.settings.bubble ^= true,
         "logs" => pet.settings.logs ^= true,
+        "ag-logs" => pet.settings.ag_logs ^= true,
+        "sounds" => pet.settings.sounds ^= true,
         "reset" => pet.settings.position = None,
         _ if id.starts_with("phase:") => pet.preview = menu::phase(&id[6..]),
         _ if id.starts_with("size:") => {
@@ -566,6 +588,8 @@ fn monitor(app: AppHandle, dir: std::path::PathBuf) {
             .unwrap_or_else(|| codex.join("sessions"));
         let mut monitor = Monitor::default();
         let mut previous = View::default();
+        let mut notifications = sound::Notifications::new(pet_core::now());
+        let gemini = home.join(".gemini");
         let (tx, rx) = std::sync::mpsc::sync_channel(1);
         let mut watcher =
             notify::recommended_watcher(move |result: notify::Result<notify::Event>| {
@@ -584,10 +608,14 @@ fn monitor(app: AppHandle, dir: std::path::PathBuf) {
         let mut scan = true;
         let mut last = Instant::now();
         loop {
-            let logs = {
+            let (logs, ag_logs, sounds) = {
                 let state = app.state::<State>();
                 let pet = state.lock().unwrap();
-                pet.settings.logs && !pet.probing
+                if pet.probing {
+                    (false, false, false)
+                } else {
+                    (pet.settings.logs, pet.settings.ag_logs, pet.settings.sounds)
+                }
             };
             if !watching && dir.is_dir() {
                 watching = watcher
@@ -604,16 +632,22 @@ fn monitor(app: AppHandle, dir: std::path::PathBuf) {
             if scan {
                 last = Instant::now();
             }
-            let (view, incoming) = monitor.poll(
+            let now = pet_core::now();
+            let (view, incoming) = monitor.poll_sources(
                 scan.then_some(dir.as_path()),
                 logs.then_some(root.as_path()),
-                pet_core::now(),
+                ag_logs.then_some(gemini.as_path()),
+                now,
             );
             if previous != view || incoming {
+                let play = notifications.update(&previous, &view, now) && sounds;
                 previous = view.clone();
                 let handle = app.clone();
                 if app
                     .run_on_main_thread(move || {
+                        if play {
+                            sound::play();
+                        }
                         if let Err(e) = apply_view(&handle, view, incoming) {
                             eprintln!("Task update: {e}");
                         }
@@ -658,19 +692,19 @@ fn main() {
             platform::setup(app)?;
             let probing = cfg!(feature = "probe")
                 && std::env::args().any(|arg| matches!(arg.as_str(), "--probe" | "--probe-panels"));
-            let (menu, studio) = {
+            let menu = {
                 let state = app.state::<State>();
                 let mut pet = state.lock().unwrap();
                 pet.probing = probing;
                 if !probing {
                     pet.settings = Settings::load(app.handle());
                 }
-                (menu::build(app.handle(), &pet)?, pet.settings.studio)
+                menu::build(app.handle(), &pet)?
             };
             TrayIconBuilder::with_id("main")
                 .tooltip("SlizmPet Preview")
                 .menu(&menu)
-                .icon(menu::icon(studio)?)
+                .icon(menu::icon()?)
                 .build(app)?;
             app.manage(Mutex::new(menu));
             app.on_menu_event(|app, event| dispatch(app, event.id().0.clone()));

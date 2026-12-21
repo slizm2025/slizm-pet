@@ -1,4 +1,6 @@
-# SlizmPet 4.8.1 · 锦福与绘本圣诞
+# SlizmPet 4.9.0 · 锦福与绘本圣诞
+
+macOS 和 Windows 共用锦福应用图标，切换角色不会更改菜单栏或托盘图标。更新模型后，在 macOS 上执行 `npm run scene`、`node Art/icon.mjs`，然后重新构建即可同步 PNG、ICNS、ICO 和网页预览图标。
 
 锦福的颈部连续绑定头部和上身，抬头时绕衣领上方转动。两个 3D 角色共用 `Scene/motion.js`，切换动作时保留原动作的速度和节奏。跑步时双脚交替支撑，打字时会停下来看屏幕，核对时逐行落笔，完成后只起跳一次。
 
@@ -14,7 +16,7 @@ AppKit 负责窗口和气泡，透明 WebKit 中的 Three.js 渲染本地 GLB。
 
 桌面端 **Codex**、**Antigravity** 和终端中的 **Codex CLI**、**agy CLI** 分别计数。气泡与菜单中的 CLI 项打开任务面板，不会把终端会话误跳到桌面端。需要在原终端继续操作。
 
-两个产品仍各用一套 Hook。新事件可带 `client: "desktop" | "cli"`；只在对应的 Hook 命令中设置 `SLIZMPET_CLIENT=desktop` 或 `SLIZMPET_CLIENT=cli` 可强制指定（不要给桌面和 CLI 共用的插件全局指定）。自动识别会检查上级可执行文件路径，不记录路径或参数。Antigravity 优先按会话 ID 匹配 `~/.gemini/{antigravity-cli,antigravity,antigravity-ide}` 中的 `conversations/<id>.db` 或 `brain/<id>`，仅检查存在性，旧 Hook 记录也可识别。Codex 日志首次打开或轮转时还会检查前 64 KiB 中的 `session_meta`。无法确定来源时沿用已知会话的客户端，首次出现则沿用旧版桌面端分类。
+两个产品各有一套可选 Hook。新事件可带 `client: "desktop" | "cli"`；只在对应的 Hook 命令中设置 `SLIZMPET_CLIENT=desktop` 或 `SLIZMPET_CLIENT=cli` 可强制指定（不要给桌面和 CLI 共用的 Hook 全局指定）。自动识别会检查上级可执行文件路径，不记录路径或参数。Antigravity 优先按会话 ID 匹配 `~/.gemini/{antigravity-cli,antigravity,antigravity-ide}` 中的 `conversations/<id>.db` 或 `brain/<id>`，仅检查存在性，旧 Hook 记录也可识别。Codex 日志首次打开或轮转时还会检查前 64 KiB 中的 `session_meta`。无法确定来源时沿用已知会话的客户端，首次出现则沿用旧版桌面端分类。
 
 「任务期间显示气泡」默认开启，替代旧的「常显状态气泡」。空闲和悬停都不会列出待机 Agent。活动期间只显示有任务的 Agent，包括等待授权或回复的会话；有其他任务时，完成的行直接收起。最后一项完成或中断会提示约 2.5 秒，随后淡出，不打断角色动画。手动预览不会覆盖活动提示。气泡、任务面板和菜单从已安装的应用读取图标，缺失时使用系统符号。
 
@@ -22,7 +24,11 @@ AppKit 负责窗口和气泡，透明 WebKit 中的 Three.js 渲染本地 GLB。
 
 两个独立的 Hook 桥接器在 `~/.gemini/santa-pet/` 原子更新 `state.json` 和 `codex.json`，分别追加 `.events` 文件，每份约 256 KiB 后轮转，仅保留当前与上一份。文件仅本人可读写，包含会话和轮次标识、项目末级目录名、时间与预设事件状态，不记录提示、工具参数、命令或输出。桌宠监听目录变更，约 3 秒补扫一次，兼容旧快照。短步骤可能合并为最后一个动作。未提供会话标识的事件按 Agent 合并。无后续事件时思考 120 秒、工作与待处理 300 秒后过期，完成保留 8 秒。
 
-「Codex 本地日志兜底」默认开启，在「桌宠设置」中可停用。后台每 2 秒扫描 `$CODEX_HOME/sessions`（默认 `~/.codex/sessions`）今天和昨天目录下最近 5 分钟更新的最多 24 个 rollout 日志，每个文件每次最多读取尾部 256 KiB，识别生命周期和工具类别，仅在内存保留状态。日志并非完整 Hook 替代品，旧日期会话、超大行或遗漏的阶段可能无法恢复。Antigravity 只使用插件 Hook。
+「桌宠设置 → 声音通知」默认开启，macOS 和 Windows 使用同一段 0.85 秒的柔和双音。等待授权、等待回复、任务完成或以错误结束时提醒，4 秒内最多一次。启动前的旧事件、预览和普通工具步骤不响。
+
+「Codex 本地日志兜底」和「Antigravity 本地日志兜底」默认开启，可独立停用。每 2 秒检查 `$CODEX_HOME/sessions`（默认 `~/.codex/sessions`）今天和昨天的 rollout，以及 `~/.gemini/{antigravity,antigravity-cli,antigravity-ide}/brain/<id>/.system_generated/logs/transcript.jsonl`。每个产品最多读取最近 5 分钟更新的 24 份日志，每份每次最多读取尾部 256 KiB，只在内存保留状态。Antigravity 不需要插件；日志缺失、延迟或超大行会影响识别，工具调用之外的完成状态由模型回复推断，授权等阶段可能缺失。
+
+可选增强监听：在「桌宠设置」中安装或卸载 Antigravity 原生 Hook。安装时合并 `~/.gemini/config/hooks.json` 的 `slizmpet-native` 条目，不覆盖同名自定义配置。旧用户先将 `~/.gemini/config/plugins/santa-pet` 移出插件目录备份，操作后重启客户端。详见 [安装说明](INSTALL.md)。
 
 `build/Fortune.html`（锦福）和 `build/SlizmPet.html`（绘本圣诞）是单文件离线动作预览，不监听真实事件。自动轮播；单击下一动作，左右拖动查看不同角度，双击恢复轮播。模型为桌面正面视角设计，采用有深度的曲面贴图和立体衣裙、手臂等，不适合 360 度近距离展示。
 
@@ -38,9 +44,9 @@ AppKit 负责窗口和气泡，透明 WebKit 中的 Three.js 渲染本地 GLB。
 
 ## 构建
 
-在项目根目录执行 `./build.sh`，需要 Node.js、npm 和 Xcode 命令行工具。第一次会安装锁定的 npm 依赖。应用运行时不需要这些工具或 Blender。
+在项目根目录执行 `./build.sh`，需要 Node.js、npm、Rust 稳定版和 Xcode 命令行工具。第一次会安装锁定的依赖。应用运行时不需要这些工具或 Blender。
 
-构建不会自动改动任何客户端。已有本机 Hook 配置的环境中，更新时将 `build/santa-codex-hook` 和 `build/santa-hook` 分别安装到 `~/.codex/santa-pet/santa-codex-hook` 和 `~/.gemini/config/plugins/santa-pet/bin/santa-hook`，保留原配置与权限。旧版桥接器不支持按会话聚合。新版源码为 `CodexHook/`、`SantaHook/`、`HookWriter.swift` 和 `Sources/SantaEvent.swift`。
+构建不会自动改动任何客户端。更新已有 Codex Hook 时将 `build/santa-codex-hook` 安装到 `~/.codex/santa-pet/santa-codex-hook`，保留原配置与权限。两版桌宠均内置 `crates/pet-hooks` 的 `santa-hook`，通过设置菜单更新。
 
 `Art/Story.blend` 是可编辑的带骨骼文件，`Art/Story.glb` 是场景使用的模型，`Art/Story.usdz` 用于交换；道具、表情和动作由 `Scene` 运行时驱动，不是烘焙到模型里的动画片段。用 `./build.sh --model` 重新生成时会覆盖这三份文件，手工编辑前请另存。生成器在 Blender 5.3.1 上测试。
 

@@ -299,6 +299,8 @@ impl Logs {
 
 #[derive(Default)]
 pub struct Monitor {
+    ag: HashMap<PathBuf, Tail>,
+    next_ag: f64,
     tails: HashMap<PathBuf, Tail>,
     snapshots: HashMap<PathBuf, (SystemTime, u64)>,
     store: Store,
@@ -306,6 +308,62 @@ pub struct Monitor {
     next_scan: f64,
 }
 impl Monitor {
+    fn scan_ag(&mut self, root: &Path, now: f64) -> bool {
+        let mut candidates = vec![];
+        for (folder, client) in [
+            ("antigravity", Client::Desktop),
+            ("antigravity-ide", Client::Desktop),
+            ("antigravity-cli", Client::Cli),
+        ] {
+            let brain = root.join(folder).join("brain");
+            if brain.is_symlink() || root.join(folder).is_symlink() {
+                continue;
+            }
+            let Ok(entries) = fs::read_dir(brain) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let Ok(id) = uuid::Uuid::parse_str(&entry.file_name().to_string_lossy()) else {
+                    continue;
+                };
+                let sys = entry.path().join(".system_generated");
+                let logs = sys.join("logs");
+                let path = logs.join("transcript.jsonl");
+                let Ok(meta) = path.symlink_metadata() else {
+                    continue;
+                };
+                let stamp = meta
+                    .modified()
+                    .unwrap_or(UNIX_EPOCH)
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap_or_default();
+                if meta.is_file()
+                    && now - stamp.as_secs_f64() < 300.
+                    && !entry.path().is_symlink()
+                    && !sys.is_symlink()
+                    && !logs.is_symlink()
+                {
+                    candidates.push((stamp, path, id, client));
+                }
+            }
+        }
+        candidates.sort_unstable_by_key(|row| std::cmp::Reverse(row.0));
+        let mut next = HashMap::new();
+        let mut incoming = false;
+        for (_, path, id, client) in candidates.into_iter().take(24) {
+            let mut tail = self.ag.remove(&path).unwrap_or_default();
+            if let Ok((_, bytes)) = tail.read(&path, 256 * 1024, false) {
+                for line in bytes.split(|b| *b == b'\n') {
+                    if let Some(event) = ag_event(line, id, client) {
+                        incoming |= self.store.accept(Product::Antigravity, event, true, now);
+                    }
+                }
+            }
+            next.insert(path, tail);
+        }
+        self.ag = next;
+        incoming
+    }
     fn read_hooks(&mut self, dir: &Path, now: f64) -> bool {
         let mut incoming = false;
         for product in [Product::Antigravity, Product::Codex] {
@@ -355,12 +413,31 @@ impl Monitor {
     }
 
     pub fn poll(&mut self, dir: Option<&Path>, logs: Option<&Path>, now: f64) -> (View, bool) {
+        self.poll_sources(dir, logs, None, now)
+    }
+    pub fn poll_sources(
+        &mut self,
+        dir: Option<&Path>,
+        logs: Option<&Path>,
+        ag: Option<&Path>,
+        now: f64,
+    ) -> (View, bool) {
         if logs.is_none() && self.next_scan != 0. {
             self.logs = Logs::default();
             self.next_scan = 0.;
-            self.store.disable_logs();
+            self.store.clear_source(Product::Codex);
         }
         let mut incoming = dir.is_some_and(|dir| self.read_hooks(dir, now));
+        if let Some(root) = ag {
+            if now >= self.next_ag || self.next_ag - now > 3. {
+                self.next_ag = now + 2.;
+                incoming |= self.scan_ag(root, now);
+            }
+        } else if self.next_ag != 0. {
+            self.next_ag = 0.;
+            self.ag.clear();
+            self.store.clear_source(Product::Antigravity);
+        }
         if let Some(root) = logs.filter(|_| now >= self.next_scan || self.next_scan - now > 3.) {
             self.next_scan = now + 2.;
             for e in self.logs.scan(root, now) {
@@ -369,4 +446,51 @@ impl Monitor {
         }
         (self.store.view(now), incoming)
     }
+}
+
+fn ag_event(line: &[u8], id: uuid::Uuid, client: Client) -> Option<Event> {
+    #[derive(Deserialize)]
+    struct Call {
+        name: String,
+    }
+    #[derive(Deserialize)]
+    struct Step {
+        r#type: String,
+        status: String,
+        created_at: String,
+        step_index: Option<u32>,
+        tool_calls: Option<Vec<Call>>,
+    }
+    let row: Step = serde_json::from_slice(line).ok()?;
+    let time = DateTime::parse_from_rfc3339(&row.created_at).ok()?;
+    let (state, label, event) = match (row.r#type.as_str(), row.status.as_str()) {
+        (_, "CANCELED") => ("idle", "已中断", "Interrupt"),
+        ("ERROR_MESSAGE", _) | ("PLANNER_RESPONSE", "ERROR") => ("oops", "任务遇到错误", "Stop"),
+        ("USER_INPUT", _) => ("thinking", "思考中", "SessionStart"),
+        ("PLANNER_RESPONSE", status) => {
+            match row.tool_calls.as_ref().and_then(|calls| calls.last()) {
+                Some(call) => {
+                    let (state, label) = crate::ag_tool(&call.name);
+                    (state, label, "PreToolUse")
+                }
+                None if status == "DONE" => ("celebrate", "本轮结束", "Stop"),
+                None => ("thinking", "思考中", "PreInvocation"),
+            }
+        }
+        ("GENERIC", "DONE") => ("thinking", "整理结果", "PostToolUse"),
+        ("GENERIC", "ERROR") => ("oops", "工具出错", "ToolError"),
+        _ => return None,
+    };
+    // Multiple steps often share a whole-second timestamp.
+    let updated_at =
+        (time.timestamp_micros() + i64::from(row.step_index.unwrap_or(0).min(999999))) as f64 / 1e6;
+    Some(Event {
+        state: state.into(),
+        label: label.into(),
+        event: event.into(),
+        updated_at,
+        session: Some(id.to_string()),
+        client: Some(client),
+        ..Default::default()
+    })
 }

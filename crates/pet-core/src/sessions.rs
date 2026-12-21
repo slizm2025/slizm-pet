@@ -103,6 +103,10 @@ pub struct Store {
 }
 
 impl Store {
+    pub(crate) fn clear_source(&mut self, product: Product) {
+        self.records
+            .retain(|key, r| key.0 != product || !r.task.from_log);
+    }
     pub fn disable_logs(&mut self) {
         self.records.retain(|_, r| !r.task.from_log);
     }

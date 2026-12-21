@@ -1,7 +1,38 @@
 import Foundation
 
 // Parsing runs on a private serial queue. Decode only lifecycle metadata, never messages or arguments.
-final class CodexLogMonitor {
+final class SessionLogMonitor {
+    private struct AGRow: Decodable {
+        struct Call: Decodable { let name: String }
+        let type, status, created_at: String
+        let tool_calls: [Call]?
+        let step_index: Int?
+        var activity: (String, String, String)? {
+            if status == "CANCELED" { return ("idle", "已中断", "Interrupt") }
+            if type == "ERROR_MESSAGE" || (type == "PLANNER_RESPONSE" && status == "ERROR") {
+                return ("oops", "任务遇到错误", "Stop")
+            }
+            switch type {
+            case "USER_INPUT": return ("thinking", "思考中", "SessionStart")
+            case "PLANNER_RESPONSE":
+                guard let name = tool_calls?.last?.name else {
+                    return status == "DONE" ? ("celebrate", "本轮结束", "Stop") : ("thinking", "思考中", "PreInvocation")
+                }
+                switch name {
+                case "write_file", "edit_file", "replace_file_content", "write_to_file": return ("coding", "编辑代码", "PreToolUse")
+                case "read_file", "view_file", "list_dir", "grep_search": return ("reading", "翻阅文件", "PreToolUse")
+                case "search_web": return ("reading", "联网查阅", "PreToolUse")
+                case "ask_question": return ("idle", "等待回复", "PreToolUse")
+                case "generate_image": return ("coding", "绘制插画中", "PreToolUse")
+                case "invoke_subagent": return ("running", "派发小精灵", "PreToolUse")
+                default: return ("running", "调用工具", "PreToolUse")
+                }
+            case "GENERIC" where status == "DONE": return ("thinking", "整理结果", "PostToolUse")
+            case "GENERIC" where status == "ERROR": return ("oops", "工具出错", "ToolError")
+            default: return nil
+            }
+        }
+    }
     private struct Row: Decodable {
         struct Payload: Decodable {
             var type: String?
@@ -47,16 +78,18 @@ final class CodexLogMonitor {
         let payload: Metadata
     }
     private let root: URL
+    private let antigravity: Bool
     private var cursors: [URL: Cursor] = [:]
-    private let queue = DispatchQueue(label: "slizmpet.codex.metadata", qos: .utility)
+    private let queue = DispatchQueue(label: "slizmpet.session.metadata", qos: .utility)
     private var timer: DispatchSourceTimer?
     private let decoder = JSONDecoder()
     private let iso = ISO8601DateFormatter()
     private let seconds = ISO8601DateFormatter()
     private let day = DateFormatter()
 
-    init(root: URL) {
+    init(root: URL, antigravity: Bool = false) {
         self.root = root
+        self.antigravity = antigravity
         iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         day.locale = Locale(identifier: "en_US_POSIX")
         day.dateFormat = "yyyy/MM/dd"
@@ -76,7 +109,41 @@ final class CodexLogMonitor {
 
     func stop() { timer?.cancel(); timer = nil }
 
+    private func scanAG(now: Date) -> [SantaEvent] {
+        var candidates: [(URL, Date, String, PetClient)] = []
+        let keys: Set<URLResourceKey> = [.contentModificationDateKey, .isRegularFileKey]
+        for name in ["antigravity", "antigravity-ide", "antigravity-cli"] {
+            let brain = root.appendingPathComponent("\(name)/brain")
+            guard let dirs = try? FileManager.default.contentsOfDirectory(at: brain, includingPropertiesForKeys: [.isDirectoryKey]) else { continue }
+            for dir in dirs {
+                let id = dir.lastPathComponent.lowercased()
+                let url = dir.appendingPathComponent(".system_generated/logs/transcript.jsonl")
+                guard UUID(uuidString: id) != nil, let info = try? url.resourceValues(forKeys: keys),
+                      info.isRegularFile == true, let stamp = info.contentModificationDate,
+                      now.timeIntervalSince(stamp) < 300, url.resolvingSymlinksInPath().path == url.standardizedFileURL.path else { continue }
+                candidates.append((url, stamp, id, name == "antigravity-cli" ? .cli : .desktop))
+            }
+        }
+        var next: [URL: Cursor] = [:], events: [SantaEvent] = []
+        for (url, _, id, client) in candidates.sorted(by: { $0.1 > $1.1 }).prefix(24) {
+            var cursor = cursors[url] ?? Cursor()
+            cursor.tail.read(url, limit: 256 * 1024) { data in
+                guard let row = try? decoder.decode(AGRow.self, from: data), let (state, label, event) = row.activity,
+                      let time = iso.date(from: row.created_at) ?? seconds.date(from: row.created_at),
+                      (-5...360).contains(now.timeIntervalSince(time)) else { return }
+                // Transcripts have second resolution. Preserve step order without crossing into the next second.
+                let offset = Double(min(999999, max(0, row.step_index ?? 0))) / 1e6
+                events.append(SantaEvent(state: state, label: label, event: event, updatedAt: time.timeIntervalSince1970 + offset,
+                                         session: id, client: client))
+            }
+            next[url] = cursor
+        }
+        cursors = next
+        return events
+    }
+
     func scan(now: Date) -> [SantaEvent] {
+        if antigravity { return scanAG(now: now) }
         let keys: Set<URLResourceKey> = [.contentModificationDateKey, .isRegularFileKey, .isSymbolicLinkKey]
         var candidates: [(URL, Date)] = []
         for date in [now, Calendar.current.date(byAdding: .day, value: -1, to: now)!] {

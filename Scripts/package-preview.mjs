@@ -6,10 +6,10 @@ const win=process.platform==='win32';
 if(!win&&process.platform!=='darwin')throw Error('Package on macOS or Windows');
 const dir='build/SlizmPet-Preview';
 const hookDir=join(dir,'hooks');
-const plugin=join(hookDir,'santa-pet');
 const ext=win?'.exe':'';
 const writeJSON=(file,data)=>writeFile(file,JSON.stringify(data,null,2)+'\n');
-await mkdir(join(plugin,'bin'),{recursive:true});
+await mkdir(hookDir,{recursive:true});
+if ((await readdir(hookDir)).includes('santa-pet')) throw Error('Move the old build/SlizmPet-Preview/hooks/santa-pet staging folder before packaging');
 const bundle=process.env.CARGO_TARGET_DIR||'target';
 for(const [type,extension] of win?[['msi','.msi'],['nsis','.exe']]:[['dmg','.dmg']]){
   const path=join(bundle,'release','bundle',type);
@@ -20,13 +20,9 @@ for(const [type,extension] of win?[['msi','.msi'],['nsis','.exe']]:[['dmg','.dmg
 const binaries=process.env.SLIZMPET_HOOK_DIR||join(bundle,'hooks');
 const codex=`santa-codex-hook${ext}`, ag=`santa-hook${ext}`;
 await copyFile(join(binaries,codex),join(hookDir,codex));
-await copyFile(join(binaries,ag),join(plugin,'bin',ag));
+await copyFile(join(binaries,ag),join(hookDir,ag));
 const command={type:'command',command:`"${win?'C:/Users/YOUR_NAME':'$HOME'}/.codex/santa-pet/${codex}"`,timeout:2};
 const events=['UserPromptSubmit','PreToolUse','PermissionRequest','PostToolUse','Stop','Interrupt'];
 await writeJSON(join(hookDir,'codex-hooks.example.json'),{hooks:Object.fromEntries(events.map(key=>[key,[{hooks:[command]}]]))});
-const action={type:'command',command:`./bin/${ag}`,timeout:5};
-const tool={matcher:'*',hooks:[action]};
-await writeJSON(join(plugin,'plugin.json'),{name:'santa-pet',displayName:'SlizmPet',description:'同步本地任务状态到 SlizmPet。'});
-await writeJSON(join(plugin,'hooks.json'),{'santa-pet':{enabled:true,SessionStart:[action],PreInvocation:[action],PreToolUse:[tool],PostToolUse:[tool],PostInvocation:[action],Stop:[action]}});
 await copyFile('INSTALL.md',join(dir,'INSTALL.md'));
 console.log(`Packaged ${dir}`);

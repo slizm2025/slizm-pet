@@ -42,13 +42,8 @@ pub fn phase(id: &str) -> Option<&'static str> {
         .find(|(name, _)| *name == id)
         .map(|(name, _)| *name)
 }
-pub fn icon(studio: bool) -> tauri::Result<Image<'static>> {
-    let bytes: &[u8] = if studio {
-        include_bytes!("../../../Sources/Resources/Sprites/portrait.png")
-    } else {
-        include_bytes!("../../../Art/FortuneIcon.png")
-    };
-    Image::from_bytes(bytes)
+pub fn icon() -> tauri::Result<Image<'static>> {
+    Image::from_bytes(include_bytes!("../../../build/Tray.png"))
 }
 pub fn build(app: &AppHandle, pet: &Pet) -> Result<Menu<tauri::Wry>> {
     let s = &pet.settings;
@@ -101,8 +96,21 @@ pub fn build(app: &AppHandle, pet: &Pet) -> Result<Menu<tauri::Wry>> {
         ("quiet", "减少动态效果", s.quiet),
         ("bubble", "任务期间显示气泡", s.bubble),
         ("logs", "Codex 本地日志兜底", s.logs),
+        ("ag-logs", "Antigravity 本地日志兜底", s.ag_logs),
+        ("sounds", "声音通知", s.sounds),
     ] {
         settings = settings.item(&check(id, title, on)?);
+    }
+    settings = settings
+        .text("ag-install", "安装或更新 Antigravity Hook")
+        .text("ag-remove", "卸载 Antigravity Hook");
+    if let Some(message) = &pet.hook_message {
+        settings = settings.item(&tauri::menu::MenuItem::new(
+            app,
+            message,
+            false,
+            None::<&str>,
+        )?);
     }
     menu = menu.separator().item(&skins).item(&previews.build()?);
     if pet.preview.is_some() {
@@ -122,11 +130,9 @@ pub fn refresh(app: &AppHandle) -> Result<()> {
     let state = app.state::<State>();
     let pet = state.lock().unwrap();
     let next = build(app, &pet)?;
-    let studio = pet.settings.studio;
     drop(pet);
     if let Some(tray) = app.tray_by_id("main") {
         tray.set_menu(Some(next.clone()))?;
-        tray.set_icon(Some(icon(studio)?))?;
     }
     *app.state::<Active>().lock().unwrap() = next;
     Ok(())

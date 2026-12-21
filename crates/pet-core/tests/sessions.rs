@@ -11,6 +11,42 @@ use serde_json::json;
 use std::{fs, io::Write};
 
 const ID: &str = "11111111-1111-4111-8111-1111113fb3c1";
+
+#[test]
+fn transcript_without_plugin() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let dir = root.join(format!("antigravity-cli/brain/{ID}/.system_generated/logs"));
+    fs::create_dir_all(&dir).unwrap();
+    let mut file = fs::File::create(dir.join("transcript.jsonl")).unwrap();
+    let now = pet_core::now().floor();
+    let stamp = chrono::DateTime::from_timestamp(now as i64, 0)
+        .unwrap()
+        .to_rfc3339();
+    let mut m = Monitor::default();
+    writeln!(file,"{}",json!({"type":"USER_INPUT","status":"DONE","created_at":stamp,"step_index":1,"content":"secret"})).unwrap();
+    writeln!(file,"{}",json!({"type":"PLANNER_RESPONSE","status":"DONE","created_at":stamp,"step_index":2,"tool_calls":[{"name":"edit_file","args":"secret"}]})).unwrap();
+    let (v, inc) = m.poll_sources(None, None, Some(root), now + 1.);
+    assert!(inc && v.tasks[0].from_log);
+    assert_eq!((v.tasks[0].agent, v.phase()), ("agy CLI", "coding"));
+    assert!(!serde_json::to_string(&v).unwrap().contains("secret"));
+    writeln!(
+        file,
+        "{}",
+        json!({"type":"PLANNER_RESPONSE","status":"DONE","created_at":stamp,"step_index":3})
+    )
+    .unwrap();
+    assert_eq!(
+        m.poll_sources(None, None, Some(root), now + 3.).0.phase(),
+        "celebrate"
+    );
+    assert!(!m.poll_sources(None, None, Some(root), now + 5.).1);
+    assert!(m
+        .poll_sources(None, None, None, now + 6.)
+        .0
+        .tasks
+        .is_empty());
+}
 fn event(id: &str, event: &str, state: &str, at: f64) -> Event {
     Event {
         state: state.into(),

@@ -7,6 +7,7 @@ use std::{
 pub mod files;
 #[cfg(feature = "monitor")]
 pub mod monitor;
+pub mod native_hook;
 #[cfg(feature = "monitor")]
 pub mod sessions;
 
@@ -91,6 +92,37 @@ pub fn antigravity(root: &Path, id: &str) -> Option<Client> {
         (false, true) => Some(Client::Desktop),
         _ => None,
     }
+}
+
+pub fn ag_tool(tool: &str) -> (&'static str, &'static str) {
+    for (pattern, state, label) in [
+        ("search_web", "reading", "联网查阅"),
+        ("marketplace", "reading", "逛插件市场"),
+        ("list", "reading", "翻看清单"),
+        ("read", "reading", "翻阅文件"),
+        ("search", "reading", "翻阅文件"),
+        ("grep", "reading", "翻阅文件"),
+        ("find", "reading", "翻阅文件"),
+        ("write", "coding", "打包代码礼物"),
+        ("edit", "coding", "打包代码礼物"),
+        ("patch", "coding", "打包代码礼物"),
+        ("create", "coding", "打包代码礼物"),
+        ("notebook", "coding", "打包代码礼物"),
+        ("run_command", "running", "执行终端命令"),
+        ("invoke_subagent", "running", "派发小精灵"),
+        ("swarm", "running", "派发小精灵"),
+        ("run_workflow", "running", "派发小精灵"),
+        ("browser", "running", "浏览网页中"),
+        ("mcp", "running", "调用外部工具"),
+        ("ask_question", "idle", "等你回复哦"),
+        ("image", "coding", "绘制插画中"),
+        ("schedule", "coding", "安排定时任务"),
+    ] {
+        if tool.contains(pattern) {
+            return (state, label);
+        }
+    }
+    ("running", "忙碌施工中")
 }
 
 pub fn codex_tool(tool: &str, command: &str) -> (&'static str, &'static str) {

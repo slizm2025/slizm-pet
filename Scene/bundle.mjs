@@ -2,6 +2,7 @@ import { build } from 'esbuild';
 import { readFile, mkdir, writeFile, copyFile } from 'node:fs/promises';
 import { gzipSync } from 'node:zlib';
 import { PNG } from 'pngjs';
+import { chime } from './chime.mjs';
 
 // The 1536px atlas is exported at 2x. Average premultiplied colors to avoid dark fringes.
 function halfSize({width,height,data}) {
@@ -43,15 +44,32 @@ function desktopModel(glb) {
 
 const dist='build/tauri';
 await mkdir(dist,{recursive:true});
-// Single PNG-backed 144px Windows icon, centered on a transparent square.
-const icon=PNG.sync.read(await readFile('Art/FortuneIcon.png'));
-const square=new PNG({width:288,height:288});
-square.data.fill(0);
-PNG.bitblt(icon,square,0,0,icon.width,icon.height,0,16);
-const iconPNG=halfSize(square);
-const ico=Buffer.from([0,0,1,0,1,0,144,144,0,0,1,0,32,0,0,0,0,0,22,0,0,0]);
-ico.writeUInt32LE(iconPNG.length,14);
-await writeFile('build/pet.ico',Buffer.concat([ico,iconPNG]));
+await writeFile('build/Chime.wav', chime());
+// Keep the same artwork at every Windows shell scale and in both native trays.
+let icon=PNG.sync.read(await readFile('Art/FortuneIcon.png'));
+if(icon.width!==1024||icon.height!==1024)throw Error('Expected a 1024px Fortune icon');
+const images=[];
+while(icon.width>16){
+  const bytes=halfSize(icon);
+  icon=PNG.sync.read(bytes);
+  if(icon.width<=256)images.push({size:icon.width,bytes});
+}
+const tray=images.find(i=>i.size===64).bytes;
+await writeFile('build/Tray.png',tray);
+const ico=Buffer.alloc(6+16*images.length);
+ico.writeUInt16LE(1,2);
+ico.writeUInt16LE(images.length,4);
+let offset=ico.length;
+for(const [i,{size,bytes}] of images.entries()){
+  const pos=6+16*i;
+  ico[pos]=ico[pos+1]=size%256;
+  ico.writeUInt16LE(1,pos+4);
+  ico.writeUInt16LE(32,pos+6);
+  ico.writeUInt32LE(bytes.length,pos+8);
+  ico.writeUInt32LE(offset,pos+12);
+  offset+=bytes.length;
+}
+await writeFile('build/pet.ico',Buffer.concat([ico,...images.map(i=>i.bytes)]));
 const options={bundle:true,minify:true,target:'safari17',legalComments:'inline'};
 const license=await readFile('node_modules/three/LICENSE','utf8');
 await writeFile(`${dist}/three-LICENSE.txt`,license);
@@ -73,7 +91,8 @@ const {outputFiles} = await build({...options,entryPoints:['Scene/preview.js'],w
 const html = `<!doctype html><html lang="zh-CN"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; connect-src blob:;">
-<title>SlizmPet 4.8 · ${fortune?'锦福':'绘本圣诞'}</title><style>*{margin:0}html,body,canvas{width:100%;height:100%;overflow:hidden;display:block;touch-action:none}body.preview{background:${fortune?'#375268':'#244450'};cursor:grab}body.preview:active{cursor:grabbing}</style>
+<link rel="icon" href="data:image/png;base64,${tray.toString('base64')}">
+<title>SlizmPet 4.9 · ${fortune?'锦福':'绘本圣诞'}</title><style>*{margin:0}html,body,canvas{width:100%;height:100%;overflow:hidden;display:block;touch-action:none}body.preview{background:${fortune?'#375268':'#244450'};cursor:grab}body.preview:active{cursor:grabbing}</style>
 <body><canvas aria-label="SlizmPet"></canvas><!--${license}--><script type="application/octet-stream" id="model">${packed.toString('base64')}</script><script>${outputFiles[0].text.replaceAll('</script','<\\/script')}</script></body></html>`;
 await writeFile(`build/${fortune?'Fortune':'SlizmPet'}.html`,html);
 }

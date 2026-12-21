@@ -1,5 +1,23 @@
 import AppKit
 
+struct SessionNotifications {
+    private let launched = Date().timeIntervalSince1970
+    private var previous: [SessionKey: StudioPhase] = [:]
+    private var last = -Double.infinity
+
+    mutating func update(_ sessions: [SessionActivity], now: Double) -> Bool {
+        defer { previous = Dictionary(uniqueKeysWithValues: sessions.map { ($0.key, $0.snapshot.phase) }) }
+        guard now - last >= 4, sessions.contains(where: { item in
+            let snap = item.snapshot
+            return snap.updatedAt >= launched && (0...5).contains(now - snap.updatedAt)
+                && previous[item.key] != snap.phase
+                && ([.waiting, .reply, .celebrate].contains(snap.phase) || (snap.phase == .oops && item.ended))
+        }) else { return false }
+        last = now
+        return true
+    }
+}
+
 struct SessionKey: Hashable {
     let agent: Agent
     let id: String

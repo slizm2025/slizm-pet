@@ -49,14 +49,6 @@ enum PetSkin: String, CaseIterable {
         }
     }
 
-    var statusIconPath: String? {
-        switch self {
-        case .fortune: return Bundle.main.url(forResource: "FortuneIcon", withExtension: "png")?.path
-        case .studio:
-            return Bundle.main.url(forResource: "portrait", withExtension: "png", subdirectory: "Sprites")?.path
-        }
-    }
-
     func defaultBubble(for state: SantaState) -> String {
         if self == .fortune && state == .idle { return "抱福小憩" }
         return state.defaultBubble
@@ -251,7 +243,9 @@ final class SantaStateStore {
     private var watchers: [DispatchSourceFileSystemObject] = []
     private var tails: [URL: EventTail] = [:]
     private var nextScan: TimeInterval = 0
-    private var logMonitor: CodexLogMonitor?
+    private var logMonitor: SessionLogMonitor?
+    private var agMonitor: SessionLogMonitor?
+    private(set) var agLogsEnabled = UserDefaults.standard.object(forKey: "slizmpet.agLogFallback") as? Bool ?? true
     private let logRoot: URL?
     private(set) var logsEnabled: Bool
     private let decoder = JSONDecoder()
@@ -336,23 +330,41 @@ final class SantaStateStore {
         watchers.removeAll()
         logMonitor?.stop()
         logMonitor = nil
+        agMonitor?.stop()
+        agMonitor = nil
         pollTimer?.invalidate()
         pollTimer = nil
     }
 
-    func toggleLogs() {
-        logsEnabled.toggle()
-        UserDefaults.standard.set(logsEnabled, forKey: "slizmpet.logFallback")
-        logMonitor?.stop()
-        logMonitor = nil
-        records = records.filter { !$0.value.fromLog }
+    func toggleLogs(antigravity: Bool = false) {
+        if antigravity {
+            agLogsEnabled.toggle()
+            UserDefaults.standard.set(agLogsEnabled, forKey: "slizmpet.agLogFallback")
+            agMonitor?.stop()
+            agMonitor = nil
+        } else {
+            logsEnabled.toggle()
+            UserDefaults.standard.set(logsEnabled, forKey: "slizmpet.logFallback")
+            logMonitor?.stop()
+            logMonitor = nil
+        }
+        records = records.filter { !$0.value.fromLog || ([Agent.antigravity, .agyCLI].contains($0.key.agent) != antigravity) }
         refresh(force: true)
         startLogs()
     }
 
     private func startLogs() {
-        guard logsEnabled, let logRoot else { return }
-        let monitor = CodexLogMonitor(root: logRoot)
+        guard let logRoot else { return }
+        if agLogsEnabled, agMonitor == nil, let file = files[.antigravity] {
+            let monitor = SessionLogMonitor(root: file.deletingLastPathComponent().deletingLastPathComponent(), antigravity: true)
+            agMonitor = monitor
+            monitor.start { [weak self, weak monitor] events in
+                guard let self, let monitor, self.agMonitor === monitor else { return }
+                self.tick(logs: events, source: .antigravity)
+            }
+        }
+        guard logsEnabled, logMonitor == nil else { return }
+        let monitor = SessionLogMonitor(root: logRoot)
         logMonitor = monitor
         monitor.start { [weak self, weak monitor] events in
             guard let self, let monitor, self.logMonitor === monitor else { return }
@@ -387,7 +399,7 @@ final class SantaStateStore {
         refresh(force: true)
     }
 
-    func tick(logs: [SantaEvent] = []) {
+    func tick(logs: [SantaEvent] = [], source: Agent = .codex) {
         let now = clock()
         nextScan = now + 3
         var incoming = false
@@ -404,7 +416,7 @@ final class SantaStateStore {
                 if accept(raw, agent: agent, now: now) { incoming = true }
             }
         }
-        for raw in logs where accept(raw, agent: .codex, now: now, fromLog: true) { incoming = true }
+        for raw in logs where accept(raw, agent: source, now: now, fromLog: true) { incoming = true }
         refresh(force: false, incoming: incoming)
     }
 

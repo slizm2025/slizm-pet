@@ -13,6 +13,8 @@ pub struct Settings {
     pub quiet: bool,
     pub bubble: bool,
     pub logs: bool,
+    pub ag_logs: bool,
+    pub sounds: bool,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -25,6 +27,8 @@ impl Default for Settings {
             quiet: false,
             bubble: true,
             logs: true,
+            ag_logs: true,
+            sounds: true,
         }
     }
 }
