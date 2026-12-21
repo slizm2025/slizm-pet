@@ -1,11 +1,24 @@
 {
-  "name": "slizm-pet",
+  "name": "slizmpet",
   "private": true,
   "type": "module",
   "scripts": {
     "scene": "node Scene/bundle.mjs",
-    "test": "node Tests/motion.mjs && node Tests/neck.mjs && node Tests/scene.mjs"
+    "spike": "npm run preview",
+    "preview": "npm run scene && cargo run --locked -p pet-app",
+    "bundle": "npm run scene && tauri build --ci -- --locked",
+    "package:preview": "cargo build --locked --profile hooks -p pet-hooks && npm run bundle && node Scripts/package-preview.mjs",
+    "test:hooks": "cargo build --locked -p pet-hooks --features isolated --target-dir build/isolated && node Tests/hooks.mjs --rust",
+    "test": "node Tests/motion.mjs && node Tests/neck.mjs && node Tests/scene.mjs && node Tests/panels.mjs"
   },
-  "dependencies": {"three": "0.187.0"},
-  "devDependencies": {"esbuild": "0.25.12", "playwright": "1.56.1", "pngjs": "7.0.0"}
+  "dependencies": {
+    "three": "0.187.0"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "2.13.1",
+    "esbuild": "0.25.12",
+    "lucide": "0.577.0",
+    "playwright": "1.56.1",
+    "pngjs": "7.0.0"
+  }
 }

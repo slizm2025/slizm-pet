@@ -1,0 +1,289 @@
+#![cfg(feature = "monitor")]
+use pet_core::{
+    files::{atomic_write, replace},
+    monitor::{Logs, Monitor},
+    sessions::Store,
+    Client::*,
+    Event,
+    Product::*,
+};
+use serde_json::json;
+use std::{fs, io::Write};
+
+const ID: &str = "11111111-1111-4111-8111-1111113fb3c1";
+fn event(id: &str, event: &str, state: &str, at: f64) -> Event {
+    Event {
+        state: state.into(),
+        event: event.into(),
+        session: Some(id.into()),
+        turn: Some("turn2".into()),
+        updated_at: at,
+        ..Default::default()
+    }
+}
+
+#[test]
+fn grouping_priority_and_stale_log_rejection() {
+    let mut s = Store::default();
+    for e in [
+        event(ID, "UserPromptSubmit", "thinking", 927.),
+        event("second", "UserPromptSubmit", "thinking", 978.),
+        event(ID, "PermissionRequest", "idle", 990.),
+        event("second", "PreToolUse", "coding", 999.),
+    ] {
+        assert!(s.accept(Codex, e, false, 1000.));
+    }
+    let v = s.view(1000.);
+    assert_eq!(v.phase(), "waiting");
+    assert_eq!(v.rows[0].count, 2);
+    assert_eq!(
+        v.tasks
+            .iter()
+            .map(|t| 1000. - t.started)
+            .collect::<Vec<_>>(),
+        [73., 22.]
+    );
+    assert_eq!(
+        v.rows[0].deep_link().unwrap(),
+        format!("codex://threads/{ID}")
+    );
+    assert!(v.tasks[1].deep_link().is_none());
+    assert!(s.accept(
+        Antigravity,
+        event(ID, "PreToolUse", "running", 985.),
+        false,
+        1000.
+    ));
+    assert!(!s.accept(
+        Codex,
+        event(ID, "PreToolUse", "running", 1000.),
+        true,
+        1000.
+    ));
+    assert!(s.accept(
+        Codex,
+        event("third", "PreToolUse", "reading", 993.),
+        true,
+        1000.
+    ));
+    assert!(s.view(1000.).dual);
+    let mut stale = event(ID, "Stop", "celebrate", 1000.);
+    stale.turn = Some("turn1".into());
+    assert!(!s.accept(Codex, stale, true, 1000.));
+    s.accept(Codex, event(ID, "Stop", "celebrate", 1001.), false, 1001.);
+    assert_eq!(s.view(1001.).rows[0].count, 2);
+    assert_eq!(s.view(1001.).phase(), "coding");
+    assert!(!s.accept(
+        Codex,
+        event(ID, "PreToolUse", "running", 1011.),
+        true,
+        1011.
+    ));
+    assert!(s.accept(
+        Codex,
+        event("second", "PreToolUse", "reading", 1011.),
+        true,
+        1011.
+    ));
+    assert!(s.view(1011.).tasks[0].from_log);
+    s.accept(
+        Codex,
+        event("second", "PreToolUse", "coding", 1012.),
+        false,
+        1012.,
+    );
+    assert!(!s.view(1012.).tasks[0].from_log);
+    s.disable_logs();
+    assert_eq!(s.view(1012.).tasks.len(), 2);
+}
+
+#[test]
+fn clients_and_legacy_migration() {
+    let mut s = Store::default();
+    for product in [Antigravity, Codex] {
+        for client in [Desktop, Cli] {
+            let mut e = event(ID, "PreToolUse", "coding", 100.);
+            e.client = Some(client);
+            s.accept(product, e, false, 100.);
+        }
+    }
+    let v = s.view(100.);
+    assert_eq!(v.rows.len(), 4);
+    assert_eq!(v.rows.iter().filter(|t| t.deep_link().is_some()).count(), 1);
+    assert!(!s.accept(Codex, event(ID, "Stop", "celebrate", 101.), true, 101.));
+    for product in [Antigravity, Codex] {
+        let mut end = event(ID, "Stop", "celebrate", 101.);
+        end.client = Some(Cli);
+        s.accept(product, end, false, 101.);
+    }
+    assert!(s.view(101.).rows.iter().all(|t| !t.cli()));
+    s.accept(
+        Codex,
+        event("second", "PermissionRequest", "idle", 101.),
+        false,
+        101.,
+    );
+    let mut older = event("second", "PreToolUse", "coding", 100.);
+    older.client = Some(Cli);
+    s.accept(Codex, older, true, 101.);
+    let v = s.view(101.);
+    assert_eq!(v.tasks.len(), 5);
+    assert_eq!((v.rows[0].agent, v.phase()), ("Codex CLI", "waiting"));
+}
+
+#[test]
+fn presentation_lifetime() {
+    let mut s = Store::default();
+    s.accept(
+        Codex,
+        event(ID, "UserPromptSubmit", "thinking", 1.),
+        false,
+        1.,
+    );
+    assert_eq!(s.view(1.).phase(), "greeting");
+    assert_eq!(s.view(3.).phase(), "thinking");
+    // Long reasoning turns (> 120s) stay alive through 360s.
+    assert_eq!(s.view(300.).phase(), "thinking");
+    assert_eq!(s.view(361.).phase(), "idle");
+    s.accept(
+        Codex,
+        event(ID, "PostToolUse", "thinking", 362.),
+        false,
+        362.,
+    );
+    assert_eq!(s.view(364.).phase(), "checking");
+    assert_eq!(s.view(365.).phase(), "thinking");
+    // PostToolUse error stays 6s; Stop error stays 20s so upstream timeouts are noticeable.
+    s.accept(Codex, event(ID, "PostToolUse", "oops", 370.), false, 370.);
+    assert_eq!(s.view(375.).phase(), "oops");
+    assert_eq!(s.view(376.).phase(), "idle");
+    s.accept(Codex, event(ID, "Stop", "oops", 380.), false, 380.);
+    assert_eq!(s.view(399.).phase(), "oops");
+    assert_eq!(s.view(400.).phase(), "idle");
+    s.accept(Codex, event(ID, "Stop", "celebrate", 410.), false, 410.);
+    assert_eq!(s.view(412.).rows.len(), 1);
+    assert!(s.view(412.5).rows.is_empty());
+    assert_eq!(s.view(417.).phase(), "celebrate");
+    assert!(s.view(418.).tasks.is_empty());
+    assert!(!s.accept(Codex, event(ID, "PreToolUse", "running", 430.), false, 420.));
+}
+
+#[test]
+fn journal_snapshot_and_legacy_ag_store() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let path = root.join("santa-pet");
+    fs::create_dir(&path).unwrap();
+    fs::create_dir_all(root.join("antigravity-cli/brain/abc")).unwrap();
+    let mut m = Monitor::default();
+    let data = serde_json::to_string(&event("abc", "PreToolUse", "coding", 12.)).unwrap();
+    fs::write(path.join("state.json.events"), format!("bad\n{data}\n")).unwrap();
+    fs::write(path.join("state.json"), data).unwrap();
+    let (view, incoming) = m.poll(Some(&path), None, 12.);
+    assert!(incoming);
+    assert_eq!(view.tasks.len(), 1);
+    assert_eq!(view.rows[0].agent, "agy CLI");
+    assert!(!m.poll(Some(&path), None, 13.).1);
+    assert!(m.poll(None, None, 312.).0.tasks.is_empty());
+}
+
+#[test]
+fn log_tail_privacy_partial_rotation_and_large_header() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let date = chrono::Local::now();
+    let now = pet_core::now();
+    let folder = root.join(date.format("%Y/%m/%d").to_string());
+    fs::create_dir_all(&folder).unwrap();
+    let path = folder.join(format!("rollout-{ID}.jsonl"));
+    let row = |kind: &str, p: serde_json::Value| {
+        format!(
+            "{}\n",
+            json!({"timestamp":date.to_rfc3339(),"type":kind,"payload":p})
+        )
+    };
+    let context = row(
+        "turn_context",
+        json!({"cwd":"/PRIVATE/Studio","turn_id":"turn2"}),
+    );
+    let tool = row(
+        "response_item",
+        json!({"type":"function_call","name":"apply_patch","arguments":"SECRET"}),
+    );
+    let mut logs = Logs::default();
+    fs::write(&path, context + &tool).unwrap();
+    let batch = logs.scan(root, now);
+    assert_eq!(batch[0].project.as_deref(), Some("Studio"));
+    assert_eq!(batch[0].state, "coding");
+    let wire = serde_json::to_string(&batch).unwrap();
+    assert!(!wire.contains("SECRET") && !wire.contains("PRIVATE"));
+    let mut file = fs::OpenOptions::new().append(true).open(&path).unwrap();
+    file.write_all(
+        row("event_msg", json!({"type":"task_complete"}))
+            .trim_end()
+            .as_bytes(),
+    )
+    .unwrap();
+    assert!(logs.scan(root, now).is_empty());
+    file.write_all(b"\n").unwrap();
+    drop(file);
+    assert_eq!(logs.scan(root, now)[0].event, "Stop");
+    for (client, source, origin) in [
+        (Cli, "cli", "codex_cli_rs"),
+        (Desktop, "vscode", "Codex Desktop"),
+    ] {
+        let header = row("session_meta", json!({"source":source,"originator":origin}));
+        let data =
+            header + &" ".repeat(300000) + "\n" + &row("event_msg", json!({"type":"task_started"}));
+        atomic_write(&path, data.as_bytes()).unwrap();
+        let batch = logs.scan(root, now);
+        assert_eq!(batch[0].client, Some(client));
+        assert_eq!(batch[0].event, "UserPromptSubmit");
+        assert!(batch[0].project.is_none());
+    }
+}
+
+#[test]
+fn monitor_double_rotation_and_oversized_complete_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path();
+    let log = path.join("state.json.events");
+    let prev = path.join("state.json.events.previous");
+    let mut m = Monitor::default();
+
+    // Write >= 256 KiB, poll, rotate once, write >= 256 KiB again, poll, rotate a second time.
+    // On Windows this fails with ERROR_ACCESS_DENIED if Monitor holds `prev` open across polls.
+    let pad = " ".repeat(260 * 1024);
+    let e1 = serde_json::to_string(&event("rot", "PreToolUse", "reading", 10.)).unwrap();
+    fs::write(&log, format!("{pad}\n{e1}\n")).unwrap();
+    let (v, incoming) = m.poll(Some(path), None, 10.);
+    assert!(incoming && v.phase() == "reading");
+
+    replace(&log, &prev).unwrap();
+    let e2 = serde_json::to_string(&event("rot", "PreToolUse", "coding", 11.)).unwrap();
+    fs::write(&log, format!("{pad}\n{e2}\n")).unwrap();
+    let (v, incoming) = m.poll(Some(path), None, 11.);
+    assert!(incoming && v.phase() == "coding");
+
+    replace(&log, &prev).unwrap();
+    let e3 = serde_json::to_string(&event("rot", "PreToolUse", "running", 12.)).unwrap();
+    fs::write(&log, format!("{e3}\n")).unwrap();
+    let (v, incoming) = m.poll(Some(path), None, 12.);
+    assert!(incoming && v.phase() == "running");
+
+    // Append an oversized (> 300 KiB) complete line ending in '\n', then verify the tail advances
+    // past it and cleanly reads a subsequent normal event.
+    {
+        let mut f = fs::OpenOptions::new().append(true).open(&log).unwrap();
+        writeln!(f, "{}", "x".repeat(320 * 1024)).unwrap();
+    }
+    assert!(!m.poll(Some(path), None, 13.).1);
+    assert!(!m.poll(Some(path), None, 14.).1);
+    {
+        let mut f = fs::OpenOptions::new().append(true).open(&log).unwrap();
+        let e4 = serde_json::to_string(&event("rot", "Stop", "celebrate", 15.)).unwrap();
+        writeln!(f, "{e4}").unwrap();
+    }
+    let (v, incoming) = m.poll(Some(path), None, 15.);
+    assert!(incoming && v.phase() == "celebrate");
+}

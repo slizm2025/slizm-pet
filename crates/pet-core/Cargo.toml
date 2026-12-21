@@ -1,0 +1,23 @@
+[package]
+name = "pet-core"
+version = "4.8.1"
+edition = "2021"
+publish = false
+
+[features]
+monitor = ["dep:chrono", "dep:uuid"]
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+chrono = { version = "0.4", optional = true }
+uuid = { version = "1", optional = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = ["Win32_Storage_FileSystem"] }
+
+[dev-dependencies]
+tempfile = "3"

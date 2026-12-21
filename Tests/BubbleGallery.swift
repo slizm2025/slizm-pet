@@ -60,7 +60,7 @@ struct BubbleGallery {
         panel.contentView!.addSubview(mini)
         mini.isHidden = false
         let examples: [(PetSkin, Bool)] = PetSkin.allCases.flatMap { skin in
-            skin.is3D ? [(skin, false), (skin, true)] : [(skin, false)]
+            [(skin, false), (skin, true)]
         }
         let sheet = NSImage(size: NSSize(width: 90 * examples.count, height: 108))
         sheet.lockFocus()

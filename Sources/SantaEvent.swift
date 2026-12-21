@@ -1,5 +1,29 @@
 import Foundation
 
+enum PetClient: String, Codable, Sendable {
+    case desktop, cli
+
+    static func antigravity(session: String?, root: URL) -> Self? {
+        guard let id = SantaEvent.identifier(session) else { return nil }
+        // Shared plugin, separate stores. Only test existence; never open the databases.
+        func exists(_ name: String) -> Bool {
+            let base = root.appendingPathComponent(name)
+            return ["conversations/\(id).db", "brain/\(id)"].contains {
+                FileManager.default.fileExists(atPath: base.appendingPathComponent($0).path)
+            }
+        }
+        let cli = exists("antigravity-cli"), desktop = exists("antigravity") || exists("antigravity-ide")
+        guard cli != desktop else { return nil }
+        return cli ? .cli : .desktop
+    }
+
+    static func codex(source: String?, originator: String?) -> Self? {
+        if originator?.lowercased() == "codex desktop" { return .desktop }
+        if ["cli", "exec"].contains(source?.lowercased()) || originator?.lowercased() == "codex_cli_rs" { return .cli }
+        return nil
+    }
+}
+
 // Shared wire format. Deliberately no free-form tool arguments or conversation text.
 struct SantaEvent: Codable, Sendable {
     let state: String
@@ -9,6 +33,7 @@ struct SantaEvent: Codable, Sendable {
     var session: String?
     var project: String?
     var turn: String?
+    var client: PetClient?
 
     static func identifier(_ raw: String?) -> String? {
         guard let raw, (1...100).contains(raw.utf8.count),

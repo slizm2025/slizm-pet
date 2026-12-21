@@ -1,0 +1,51 @@
+name: SlizmPet Preview
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run scene
+      - run: npm test
+      - run: npm run test:hooks
+      - if: runner.os == 'Linux'
+        run: cargo test --locked -p pet-core -p pet-hooks --features pet-core/monitor
+      - if: runner.os != 'Linux'
+        run: cargo test --workspace --locked
+      - if: runner.os != 'Linux'
+        run: cargo clippy --workspace --locked --all-targets --features probe -- -D warnings
+      - if: runner.os == 'macOS'
+        run: |
+          swiftc -D HOOK_TEST Sources/SantaEvent.swift HookWriter.swift CodexHook/main.swift -o build/test-codex
+          swiftc -D HOOK_TEST Sources/SantaEvent.swift HookWriter.swift SantaHook/main.swift -o build/test-ag
+          node Tests/hooks.mjs
+          swiftc -parse-as-library Sources/Santa*.swift Sources/Studio*.swift Tests/Sessions.swift -o build/sessions
+          build/sessions
+      - if: runner.os != 'Linux'
+        run: cargo build --locked --profile hooks -p pet-hooks
+      - if: runner.os == 'macOS'
+        run: |
+          npx --no-install tauri build --ci --bundles app,dmg -- --locked
+          codesign --verify --strict --deep "target/release/bundle/macos/SlizmPet Preview.app"
+          hdiutil verify target/release/bundle/dmg/*.dmg
+      - if: runner.os == 'Windows'
+        run: npx --no-install tauri build --ci --bundles msi,nsis -- --locked
+      - if: runner.os != 'Linux'
+        run: node Scripts/package-preview.mjs
+      - if: runner.os != 'Linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: SlizmPet-Preview-${{ runner.os }}-${{ runner.arch }}
+          if-no-files-found: error
+          path: build/SlizmPet-Preview/

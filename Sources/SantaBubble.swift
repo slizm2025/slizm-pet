@@ -5,22 +5,92 @@ import AppKit
 enum AgentArtwork {
     private static var images: [Agent: NSImage] = [:]
 
-    static func icon(_ agent: Agent) -> NSImage {
-        if let cached = images[agent] { return cached }
+    private static func installedIcon(for agent: Agent) -> NSImage? {
         let workspace = NSWorkspace.shared
         let url = agent.runningApp?.bundleURL ?? workspace.urlForApplication(withBundleIdentifier: agent.bundleID)
-        let image: NSImage
         if agent == .codex, let url,
            let cloud = NSImage(contentsOf: url.appendingPathComponent("Contents/Resources/icon-codex-light.png")) {
-            image = cloud
-        } else if let url {
-            image = workspace.icon(forFile: url.path)
-        } else {
-            let fallback = agent == .codex ? "terminal" : "triangle"
-            return NSImage(systemSymbolName: fallback, accessibilityDescription: agent.rawValue) ?? NSImage()
+            return cloud
         }
-        images[agent] = image
+        if let url { return workspace.icon(forFile: url.path) }
+        return nil
+    }
+
+    private static func drawPrompt(in rect: NSRect, stroke: CGFloat, accent: NSColor) {
+        let prompt = NSBezierPath()
+        prompt.lineWidth = stroke
+        prompt.lineCapStyle = .round
+        prompt.lineJoinStyle = .round
+        prompt.move(to: NSPoint(x: rect.minX + rect.width * 0.21, y: rect.minY + rect.height * 0.72))
+        prompt.line(to: NSPoint(x: rect.minX + rect.width * 0.45, y: rect.midY))
+        prompt.line(to: NSPoint(x: rect.minX + rect.width * 0.21, y: rect.minY + rect.height * 0.28))
+        NSColor.white.withAlphaComponent(0.96).setStroke()
+        prompt.stroke()
+
+        let bar = NSBezierPath()
+        bar.lineWidth = stroke
+        bar.lineCapStyle = .round
+        bar.move(to: NSPoint(x: rect.minX + rect.width * 0.55, y: rect.minY + rect.height * 0.29))
+        bar.line(to: NSPoint(x: rect.minX + rect.width * 0.80, y: rect.minY + rect.height * 0.29))
+        accent.setStroke()
+        bar.stroke()
+    }
+
+    private static func cliIcon(for agent: Agent) -> NSImage {
+        let parent: Agent = agent == .codexCLI ? .codex : .antigravity
+        let base = installedIcon(for: parent)
+        let accent = agent == .agyCLI ? NSColor(rgb: 0x67E8F9) : NSColor(rgb: 0xA5B4FC)
+        let image = NSImage(size: NSSize(width: 64, height: 64), flipped: false) { bounds in
+            let w = bounds.width, h = bounds.height
+            NSGraphicsContext.current?.imageInterpolation = .high
+            if let base {
+                base.draw(in: bounds, from: .zero, operation: .sourceOver, fraction: 1)
+                let badge = NSRect(x: w * 0.48, y: h * 0.05, width: w * 0.46, height: h * 0.39)
+                let radius = w * 0.11
+                let path = NSBezierPath(roundedRect: badge, xRadius: radius, yRadius: radius)
+                NSGraphicsContext.saveGraphicsState()
+                let shadow = NSShadow()
+                shadow.shadowBlurRadius = w * 0.05
+                shadow.shadowOffset = NSSize(width: 0, height: -w * 0.018)
+                shadow.shadowColor = NSColor.black.withAlphaComponent(0.26)
+                shadow.set()
+                NSColor.white.withAlphaComponent(0.96).setFill()
+                NSBezierPath(roundedRect: badge.insetBy(dx: -w * 0.028, dy: -w * 0.028),
+                             xRadius: radius + w * 0.028, yRadius: radius + w * 0.028).fill()
+                NSGraphicsContext.restoreGraphicsState()
+                NSGradient(starting: NSColor(rgb: 0x2F3542), ending: NSColor(rgb: 0x151821))?.draw(in: path, angle: -90)
+                NSColor.white.withAlphaComponent(0.14).setStroke()
+                path.lineWidth = max(0.5, w * 0.014)
+                path.stroke()
+                drawPrompt(in: badge, stroke: max(1.05, w * 0.050), accent: accent)
+            } else {
+                let tile = bounds.insetBy(dx: w * 0.08, dy: h * 0.08)
+                let path = NSBezierPath(roundedRect: tile, xRadius: w * 0.21, yRadius: h * 0.21)
+                NSGradient(starting: NSColor(rgb: 0x2D3340), ending: NSColor(rgb: 0x14171F))?.draw(in: path, angle: -90)
+                NSColor.white.withAlphaComponent(0.16).setStroke()
+                path.lineWidth = max(0.6, w * 0.02)
+                path.stroke()
+                drawPrompt(in: tile.insetBy(dx: w * 0.08, dy: h * 0.11), stroke: max(1.6, w * 0.075), accent: accent)
+            }
+            return true
+        }
+        image.isTemplate = false
         return image
+    }
+
+    static func icon(_ agent: Agent) -> NSImage {
+        if let cached = images[agent] { return cached }
+        if agent.isCLI {
+            let image = cliIcon(for: agent)
+            images[agent] = image
+            return image
+        }
+        if let image = installedIcon(for: agent) {
+            images[agent] = image
+            return image
+        }
+        let fallback = agent == .codex ? "terminal" : "triangle"
+        return NSImage(systemSymbolName: fallback, accessibilityDescription: agent.rawValue) ?? NSImage()
     }
 
     static func menuIcon(_ agent: Agent) -> NSImage {
@@ -60,7 +130,7 @@ final class SantaBubbleView: NSView {
     private let font = NSFont.systemFont(ofSize: 12.5, weight: .semibold)
 
     override var intrinsicContentSize: NSSize {
-        let compact = lines.count == 1 && lines.first?.agent != .antigravity && lines.first?.count == 1
+        let compact = lines.count == 1 && lines.first?.agent != .antigravity && lines.first?.agent?.isCLI != true && lines.first?.count == 1
         return NSSize(width: compact ? 184 : 230, height: rowHeight * CGFloat(max(1, lines.count)) + 28)
     }
 
@@ -102,7 +172,7 @@ final class SantaBubbleView: NSView {
     }
 
     override func resetCursorRects() {
-        for (i,line) in lines.enumerated() where line.count > 1 || line.agent?.runningApp != nil {
+        for (i,line) in lines.enumerated() where line.count > 1 || line.agent?.isCLI == true || line.agent?.runningApp != nil {
             addCursorRect(row(i), cursor: .pointingHand)
         }
     }
@@ -164,7 +234,7 @@ final class SantaBubbleView: NSView {
                 ink.withAlphaComponent(0.12).setFill()
                 NSRect(x: body.minX+39, y: rect.maxY, width: body.width-52, height: 0.5).fill()
             }
-            if let hover, hover == line.agent && (line.count > 1 || hover.runningApp != nil) {
+            if let hover, hover == line.agent && (line.count > 1 || hover.isCLI || hover.runningApp != nil) {
                 ink.withAlphaComponent(pressedLine == nil ? 0.06 : 0.11).setFill()
                 NSBezierPath(roundedRect: rect, xRadius: 15, yRadius: 15).fill()
             }

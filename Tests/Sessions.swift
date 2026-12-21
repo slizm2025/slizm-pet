@@ -25,7 +25,7 @@ struct Sessions {
         let id = "11111111-1111-4111-8111-1111113fb3c1", second = "22222222-2222-4222-8222-2222221a2c8f"
         func event(_ session: String, _ name: String, _ state: String, _ label: String, _ delta: Double = 0) -> SantaEvent {
             SantaEvent(state: state, label: label, event: name, updatedAt: now + delta, session: session,
-                       project: session == id ? "slizm-pet" : session == second ? "Studio" : "winter-garden-design-system", turn: "turn2")
+                       project: session == id ? "SlizmPet" : session == second ? "Studio" : "winter-garden-design-system", turn: "turn2")
         }
         let encoder = JSONEncoder()
         store.start()
@@ -122,5 +122,72 @@ struct Sessions {
         try row("event_msg", ["type":"task_started"]).write(to: url, options: .atomic)
         precondition(monitor.scan(now: date).first?.event == "UserPromptSubmit")
         print("PASS: bounded JSONL tail, partial lines, rotation, privacy")
+
+        var large = try row("session_meta", ["source":"cli", "originator":"codex_cli_rs"])
+        large.append(Data(repeating: 32, count: 300_000)); large.append(10)
+        large.append(try row("event_msg", ["type":"task_started"]))
+        try large.write(to: url, options: .atomic)
+        precondition(monitor.scan(now: date).first?.client == .cli)
+        var desktop = try row("session_meta", ["source":"vscode", "originator":"Codex Desktop"])
+        desktop.append(try row("event_msg", ["type":"task_started"]))
+        try desktop.write(to: url, options: .atomic)
+        precondition(monitor.scan(now: date).first?.client == .desktop)
+
+        let ag = dir.appendingPathComponent("santa-pet/state.json")
+        let cx = dir.appendingPathComponent("santa-pet/codex.json")
+        try fm.createDirectory(at: ag.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let clients = SantaStateStore(file: ag, codexFile: cx, clock: { now })
+        for path in [ag,cx] {
+            var events = Data()
+            for client in [PetClient.desktop, .cli] {
+                var raw = event(id,"PreToolUse","coding","编辑代码")
+                raw.client = client
+                events.append(try encoder.encode(raw)); events.append(10)
+            }
+            try events.write(to: path.appendingPathExtension("events"))
+        }
+        clients.tick()
+        precondition(Set(clients.bubbleLines.compactMap(\.agent)) == Set(Agent.allCases))
+        precondition(clients.sessions.count == 4 && clients.sessions.filter { $0.key.deepLink != nil }.count == 1)
+        precondition(clients.sessions.filter { $0.key.agent.isCLI }.allSatisfy { $0.key.agent.runningApp == nil })
+        now += 1
+        var done = event(id, "Stop", "celebrate", "本轮结束")
+        done.client = .cli
+        try encoder.encode(done).write(to: ag)
+        clients.tick(logs: [done])
+        precondition(clients.bubbleLines.map(\.agent) == [.antigravity,.codex])
+        let legacy = dir.appendingPathComponent("antigravity-cli/conversations/\(second).db")
+        try fm.createDirectory(at: legacy.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data().write(to: legacy)
+        try encoder.encode(event(second,"PreToolUse","coding","编辑代码")).write(to: ag)
+        clients.tick()
+        precondition(clients.sessions.contains { $0.key == SessionKey(agent: .agyCLI, id: second) })
+        let pending = event(second,"PermissionRequest","idle","等待授权")
+        try encoder.encode(pending).write(to: cx)
+        clients.tick()
+        var typed = event(second,"PreToolUse","reading","查阅文件", -1)
+        typed.client = .cli
+        clients.tick(logs: [typed])
+        let matched = clients.sessions.filter { $0.key.id == second && [.codex,.codexCLI].contains($0.key.agent) }
+        precondition(matched.count == 1 && matched[0].key.agent == .codexCLI && matched[0].line.attention)
+        // Verify long reasoning turns stay visible past 120s and Stop errors linger for 20s.
+        var longThink = event("long-think", "PreInvocation", "thinking", "认真思考中...")
+        longThink.client = .cli
+        try encoder.encode(longThink).write(to: ag)
+        clients.tick()
+        now += 300
+        clients.tick()
+        precondition(clients.sessions.contains { $0.key == SessionKey(agent: .agyCLI, id: "long-think") && $0.snapshot.phase == .thinking })
+        var stopErr = event("long-think", "Stop", "oops", "任务遇到错误啦")
+        stopErr.client = .cli
+        try encoder.encode(stopErr).write(to: ag)
+        clients.tick()
+        now += 15
+        clients.tick()
+        precondition(clients.sessions.contains { $0.key == SessionKey(agent: .agyCLI, id: "long-think") && $0.snapshot.phase == .oops })
+        now += 6
+        clients.tick()
+        precondition(!clients.sessions.contains { $0.key == SessionKey(agent: .agyCLI, id: "long-think") })
+        print("PASS: four independent sources, CLI navigation isolation, old agy records, long thinking and large Codex logs")
     }
 }

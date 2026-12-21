@@ -16,7 +16,7 @@ final class StudioView: NSView, WKNavigationDelegate {
                   message.frameInfo.request.url?.deletingPathExtension().lastPathComponent == owner.sceneName else { return }
             owner.ready = result == "ready"
             owner.web.isHidden = !owner.ready
-            if !owner.ready { NSLog("slizm-pet 3D: %@", result) }
+            if !owner.ready { NSLog("SlizmPet 3D: %@", result) }
             owner.onReady?()
         }
     }
@@ -25,7 +25,7 @@ final class StudioView: NSView, WKNavigationDelegate {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
         let bridge = Bridge()
-        config.userContentController.add(bridge, name: "santa")
+        config.userContentController.add(bridge, name: "slizmpet")
         web = WKWebView(frame: NSRect(origin: .zero, size: frame.size), configuration: config)
         super.init(frame: frame)
         bridge.owner = self
@@ -39,7 +39,7 @@ final class StudioView: NSView, WKNavigationDelegate {
     required init?(coder: NSCoder) { fatalError() }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
-    private var sceneName: String { loadedSkin == .fortune ? "Fortune" : "SantaPet" }
+    private var sceneName: String { loadedSkin == .fortune ? "Fortune" : "SlizmPet" }
 
     func loadScene(_ skin: PetSkin) {
         if loadedSkin == skin && ready { return }
@@ -53,14 +53,14 @@ final class StudioView: NSView, WKNavigationDelegate {
 
     func send(_ options: [String: Any]) {
         web.callAsyncJavaScript("window.pet.update(options)", arguments: ["options":options], in: nil, in: .page) { result in
-            if case .failure(let error) = result { NSLog("slizm-pet scene update: %@", error.localizedDescription) }
+            if case .failure(let error) = result { NSLog("SlizmPet scene update: %@", error.localizedDescription) }
         }
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         ready = false
         web.isHidden = true
-        onReady?()
         if retries < 2, let loadedSkin { retries += 1; loadScene(loadedSkin) }
+        onReady?()
     }
 }

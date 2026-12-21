@@ -1,0 +1,372 @@
+use crate::{
+    files::regular,
+    identifier, project,
+    sessions::{Store, View},
+    Client, Event, Product,
+};
+use chrono::{DateTime, Local};
+use serde::Deserialize;
+use std::{
+    collections::HashMap,
+    fs::{self, File, OpenOptions},
+    io::{self, Read, Seek, SeekFrom},
+    path::{Path, PathBuf},
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+#[cfg(unix)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct FileId(u64, u64);
+
+#[cfg(unix)]
+fn file_id(file: &File) -> io::Result<(FileId, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = file.metadata()?;
+    Ok((FileId(meta.dev(), meta.ino()), meta.len()))
+}
+
+#[cfg(windows)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct FileId(u32, u32, u32);
+
+#[cfg(windows)]
+fn file_id(file: &File) -> io::Result<(FileId, u64)> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
+    };
+    let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let size = (u64::from(info.nFileSizeHigh) << 32) | u64::from(info.nFileSizeLow);
+    Ok((
+        FileId(
+            info.dwVolumeSerialNumber,
+            info.nFileIndexHigh,
+            info.nFileIndexLow,
+        ),
+        size,
+    ))
+}
+
+#[derive(Default)]
+struct Tail {
+    file: Option<FileId>,
+    offset: u64,
+}
+
+impl Tail {
+    // Store only the file identity so the handle closes immediately after reading.
+    // Holding a handle open across polls blocks Windows log rotation on MoveFileExW.
+    fn read(
+        &mut self,
+        path: &Path,
+        limit: u64,
+        header: bool,
+    ) -> io::Result<(Option<Vec<u8>>, Vec<u8>)> {
+        let mut f = regular(path, OpenOptions::new().read(true))?;
+        let (id, size) = file_id(&f)?;
+        let reset = self.file != Some(id) || size < self.offset;
+        let offset = if reset { 0 } else { self.offset };
+        let first = if offset == 0 && header {
+            let mut buf = vec![];
+            f.by_ref().take(size.min(65536)).read_to_end(&mut buf)?;
+            buf.truncate(buf.iter().position(|b| *b == b'\n').unwrap_or(0));
+            Some(buf)
+        } else {
+            None
+        };
+        let start = offset.max(size.saturating_sub(limit));
+        let mut bytes = vec![];
+        if size > start {
+            let skip = start > offset;
+            f.seek(SeekFrom::Start(start - u64::from(skip)))?;
+            f.take(size - start + u64::from(skip))
+                .read_to_end(&mut bytes)?;
+            let mut found_newline = !skip;
+            if skip {
+                if let Some(i) = bytes.iter().position(|b| *b == b'\n') {
+                    found_newline = true;
+                    bytes.drain(..i + 1);
+                } else {
+                    bytes.clear();
+                }
+            }
+            let partial =
+                bytes.len() - bytes.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1);
+            bytes.truncate(bytes.len() - partial);
+            // Hold offset only when skipping inside an incomplete oversized line with no newline yet.
+            self.offset = if !found_newline {
+                offset
+            } else {
+                size - partial as u64
+            };
+        } else {
+            self.offset = offset;
+        }
+        self.file = Some(id);
+        Ok((first, bytes))
+    }
+}
+
+#[derive(Deserialize)]
+struct Row {
+    #[serde(rename = "type")]
+    kind: String,
+    timestamp: Option<String>,
+    payload: Payload,
+}
+
+#[derive(Deserialize)]
+struct Payload {
+    #[serde(rename = "type")]
+    kind: Option<String>,
+    cwd: Option<String>,
+    turn_id: Option<String>,
+    name: Option<String>,
+    originator: Option<String>,
+    #[serde(default, deserialize_with = "optional_source")]
+    source: Option<String>,
+}
+
+fn optional_source<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    Ok(serde_json::Value::deserialize(d)?
+        .as_str()
+        .map(str::to_ascii_lowercase))
+}
+
+#[derive(Default)]
+struct Cursor {
+    tail: Tail,
+    project: Option<String>,
+    turn: Option<String>,
+    client: Option<Client>,
+}
+impl Cursor {
+    fn metadata(&mut self, p: &Payload) {
+        if let Some(s) = p.cwd.as_deref().and_then(project) {
+            self.project = Some(s);
+        }
+        if let Some(s) = p.turn_id.as_deref().and_then(identifier) {
+            self.turn = Some(s);
+        }
+        let origin = p.originator.as_deref().unwrap_or_default();
+        if origin.eq_ignore_ascii_case("Codex Desktop") {
+            self.client = Some(Client::Desktop);
+        } else if origin.eq_ignore_ascii_case("codex_cli_rs")
+            || matches!(p.source.as_deref(), Some("cli" | "exec"))
+        {
+            self.client = Some(Client::Cli);
+        }
+    }
+
+    fn scan(&mut self, path: &Path, id: &str, now: f64) -> io::Result<Vec<Event>> {
+        let (header, bytes) = self.tail.read(path, 256 * 1024, true)?;
+        let initial = header.is_some();
+        if let Some(header) = header {
+            self.project = None;
+            self.turn = None;
+            self.client = None;
+            if let Ok(row) = serde_json::from_slice::<Row>(&header) {
+                if row.kind == "session_meta" {
+                    self.metadata(&row.payload);
+                }
+            }
+        }
+        let mut batch = Vec::new();
+        for line in bytes.split(|b| *b == b'\n') {
+            let Ok(row) = serde_json::from_slice::<Row>(line) else {
+                continue;
+            };
+            let p = row.payload;
+            if matches!(row.kind.as_str(), "turn_context" | "session_meta") {
+                self.metadata(&p);
+                continue;
+            }
+            let (state, label, event) =
+                match (row.kind.as_str(), p.kind.as_deref().unwrap_or_default()) {
+                    ("event_msg", "task_started" | "turn_started") => {
+                        ("thinking", "思考中", "UserPromptSubmit")
+                    }
+                    ("event_msg", "task_complete" | "turn_complete") => {
+                        ("celebrate", "本轮结束", "Stop")
+                    }
+                    ("event_msg", "turn_aborted") => ("idle", "已中断", "Interrupt"),
+                    ("response_item", "web_search_call") => ("reading", "查阅资料", "PreToolUse"),
+                    ("response_item", "function_call" | "custom_tool_call") => {
+                        let (state, label) =
+                            crate::codex_tool(p.name.as_deref().unwrap_or_default(), "");
+                        (state, label, "PreToolUse")
+                    }
+                    ("response_item", "function_call_output" | "custom_tool_call_output") => {
+                        ("thinking", "整理结果", "PostToolUse")
+                    }
+                    _ => continue,
+                };
+            let Some(time) = row
+                .timestamp
+                .and_then(|s| DateTime::parse_from_rfc3339(&s).ok())
+            else {
+                continue;
+            };
+            let updated_at = time.timestamp_micros() as f64 / 1e6;
+            if !(-5.0..=360.).contains(&(now - updated_at)) {
+                continue;
+            }
+            if let Some(turn) = p.turn_id.as_deref().and_then(identifier) {
+                self.turn = Some(turn);
+            }
+            if initial {
+                batch.clear();
+            }
+            batch.push(Event {
+                state: state.into(),
+                label: label.into(),
+                event: event.into(),
+                updated_at,
+                session: Some(id.into()),
+                project: self.project.clone(),
+                turn: self.turn.clone(),
+                client: self.client,
+            });
+        }
+        Ok(batch)
+    }
+}
+
+#[derive(Default)]
+pub struct Logs {
+    cursors: HashMap<PathBuf, Cursor>,
+}
+impl Logs {
+    pub fn scan(&mut self, root: &Path, now: f64) -> Vec<Event> {
+        let Some(time) = DateTime::from_timestamp(now as i64, 0) else {
+            return vec![];
+        };
+        let day = time.with_timezone(&Local).date_naive();
+        let mut candidates = vec![];
+        for date in [Some(day), day.pred_opt()].into_iter().flatten() {
+            let folder = root.join(date.format("%Y/%m/%d").to_string());
+            let Ok(entries) = fs::read_dir(folder) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let Some(name) = path
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .and_then(|s| s.strip_prefix("rollout-"))
+                    .and_then(|s| s.strip_suffix(".jsonl"))
+                else {
+                    continue;
+                };
+                let Some(id) = name
+                    .get(name.len().saturating_sub(36)..)
+                    .filter(|s| s.len() == 36)
+                    .and_then(|s| uuid::Uuid::parse_str(s).ok())
+                else {
+                    continue;
+                };
+                let Ok(meta) = path.symlink_metadata() else {
+                    continue;
+                };
+                let modified = meta.modified().unwrap_or(UNIX_EPOCH);
+                let age = now
+                    - modified
+                        .duration_since(UNIX_EPOCH)
+                        .unwrap_or_default()
+                        .as_secs_f64();
+                if meta.is_file() && age < 300. {
+                    candidates.push((modified, path, id));
+                }
+            }
+        }
+        candidates.sort_unstable_by_key(|c| std::cmp::Reverse(c.0));
+        let mut events = vec![];
+        let mut next = HashMap::new();
+        for (_, path, id) in candidates.into_iter().take(24) {
+            let mut cursor = self.cursors.remove(&path).unwrap_or_default();
+            if let Ok(batch) = cursor.scan(&path, &id.to_string(), now) {
+                events.extend(batch);
+            }
+            next.insert(path, cursor);
+        }
+        self.cursors = next;
+        events
+    }
+}
+
+#[derive(Default)]
+pub struct Monitor {
+    tails: HashMap<PathBuf, Tail>,
+    snapshots: HashMap<PathBuf, (SystemTime, u64)>,
+    store: Store,
+    logs: Logs,
+    next_scan: f64,
+}
+impl Monitor {
+    fn read_hooks(&mut self, dir: &Path, now: f64) -> bool {
+        let mut incoming = false;
+        for product in [Product::Antigravity, Product::Codex] {
+            let path = dir.join(product.snapshot());
+            let mut batch = vec![];
+            for suffix in ["json.events.previous", "json.events"] {
+                let file = path.with_extension(suffix);
+                if let Ok((_, bytes)) =
+                    self.tails
+                        .entry(file.clone())
+                        .or_default()
+                        .read(&file, 300 * 1024, false)
+                {
+                    if bytes.is_empty() {
+                        continue;
+                    }
+                    batch.extend(
+                        bytes
+                            .split(|b| *b == b'\n')
+                            .filter_map(|s| serde_json::from_slice::<Event>(s).ok()),
+                    );
+                }
+            }
+            if let Ok(m) = path.symlink_metadata() {
+                let stamp = (m.modified().unwrap_or(UNIX_EPOCH), m.len());
+                if m.is_file() && m.len() <= 65536 && self.snapshots.get(&path) != Some(&stamp) {
+                    if let Ok(file) = regular(&path, OpenOptions::new().read(true)) {
+                        if let Ok(e) = serde_json::from_reader(file.take(65536)) {
+                            batch.push(e);
+                            self.snapshots.insert(path, stamp);
+                        }
+                    }
+                }
+            }
+            batch.sort_by(|a, b| a.updated_at.total_cmp(&b.updated_at));
+            for mut e in batch {
+                if product == Product::Antigravity && e.client.is_none() {
+                    e.client = e
+                        .session
+                        .as_deref()
+                        .and_then(|s| crate::antigravity(dir.parent()?, s));
+                }
+                incoming |= self.store.accept(product, e, false, now);
+            }
+        }
+        incoming
+    }
+
+    pub fn poll(&mut self, dir: Option<&Path>, logs: Option<&Path>, now: f64) -> (View, bool) {
+        if logs.is_none() && self.next_scan != 0. {
+            self.logs = Logs::default();
+            self.next_scan = 0.;
+            self.store.disable_logs();
+        }
+        let mut incoming = dir.is_some_and(|dir| self.read_hooks(dir, now));
+        if let Some(root) = logs.filter(|_| now >= self.next_scan || self.next_scan - now > 3.) {
+            self.next_scan = now + 2.;
+            for e in self.logs.scan(root, now) {
+                incoming |= self.store.accept(Product::Codex, e, true, now);
+            }
+        }
+        (self.store.view(now), incoming)
+    }
+}

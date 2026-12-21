@@ -19,18 +19,12 @@ struct BubbleTest {
         defer { try? FileManager.default.removeItem(at: dir) }
         let a = dir.appendingPathComponent("a.json"), c = dir.appendingPathComponent("c.json")
         var now: TimeInterval = 100
-        UserDefaults.standard.register(defaults: ["santaPet.pinBubble": true, "santaPet.scale": 0.8, "santaPet.skin": "retired"])
+        UserDefaults.standard.register(defaults: ["slizmpet.pinBubble": true, "slizmpet.scale": 0.8, "slizmpet.skin": "santa"])
         let store = SantaStateStore(file: a, codexFile: c, clock: { now })
         let ctrl = SantaWindowController(store: store)
         let bubble = app.windows.flatMap { $0.contentView?.subviews ?? [] }.compactMap { $0 as? SantaBubbleView }.first!
         let canvas = bubble.superview!.subviews.compactMap { $0 as? SantaCanvasView }.first!
-        let stage = canvas.subviews.compactMap { $0 as? StudioView }.first!
-        let web = stage.subviews.compactMap { $0 as? WKWebView }.first!
         func wait(_ seconds: Double) async { try? await Task.sleep(for: .seconds(seconds)) }
-        func check(_ expression: String) async throws {
-            let result = try await web.evaluateJavaScript(expression)
-            guard result as? Bool == true else { NSLog("Failed: %@",expression);exit(1) }
-        }
         func emit(_ file: URL, _ state: String, _ label: String, _ event: String = "") async throws {
             now += 1
             let data = try JSONSerialization.data(withJSONObject: ["state":state,"label":label,"updatedAt":now,"event":event])
@@ -76,6 +70,12 @@ struct BubbleTest {
         panel.ignoresMouseEvents = true
         panel.alphaValue = 0.01
         ctrl.show()
+        let stage = canvas.subviews.compactMap { $0 as? StudioView }.first!
+        let web = stage.subviews.compactMap { $0 as? WKWebView }.first!
+        func check(_ expression: String) async throws {
+            let result = try await web.evaluateJavaScript(expression)
+            guard result as? Bool == true else { NSLog("Failed: %@",expression);exit(1) }
+        }
         store.start()
         defer { store.stop();ctrl.stop(); panel.orderOut(nil) }
         for _ in 0..<120 where !stage.ready { await wait(0.1) }
@@ -96,13 +96,14 @@ struct BubbleTest {
             menu.performActionForItem(at: index)
         }
         let idle = menu()
+        precondition(idle.item(withTitle: "退出 SlizmPet")?.keyEquivalent == "q")
         precondition(idle.items.filter { !$0.isSeparatorItem }.count == 8)
         precondition(idle.items.filter { !$0.isSeparatorItem }.allSatisfy { $0.image != nil }, "Missing menu symbol")
         precondition(idle.items.compactMap { $0.representedObject as? StatusLine }.isEmpty)
         let skins = idle.item(withTitle: "切换角色 · 锦福")!.submenu!
-        precondition(skins.items.compactMap { $0.representedObject as? String } == ["fortune", "studio", "santa"])
+        precondition(skins.items.compactMap { $0.representedObject as? String } == ["fortune", "studio"])
         precondition(skins.items.allSatisfy { $0.image?.size.height == 24 })
-        precondition(skins.items.map(\.state) == [.on, .off, .off])
+        precondition(skins.items.map(\.state) == [.on, .off])
         let sizes = idle.item(withTitle: "大小 · 80%")!.submenu!
         precondition(sizes.items.map(\.state) == [.on, .off, .off, .off])
         let settings = idle.item(withTitle: "桌宠设置")!.submenu!
@@ -134,7 +135,7 @@ struct BubbleTest {
         perform("显示锦福", in: status)
         ctrl.menuNeedsUpdate(status)
         precondition(panel.isVisible && status.item(withTitle: "显示锦福") == nil)
-        print("PASS: three portraits, no idle agents, scale, settings, previews, hide and restore via menu bar")
+        print("PASS: \(skins.items.count) portraits, no idle agents, scale, settings, previews, hide and restore via menu bar")
         let option = "拖到左右边缘收起"
         if !ctrl.edgeMode { perform(option, in: settings) }
         let y = screen.midY.rounded()
@@ -268,10 +269,6 @@ struct BubbleTest {
         try await check("pet.status().state==='thinking'")
         store.preview(phase: .dispatch)
         try await check("pet.status().state==='dispatch'")
-        perform(PetSkin.santa.displayName, in: skins)
-        let classic = menu().item(withTitle: "预览动作")!.submenu!
-        precondition(classic.items.compactMap { $0.representedObject as? String }.sorted() == SantaState.allCases.map(\.rawValue).sorted())
-        try await check("!pet.status().visible")
         perform(PetSkin.studio.displayName, in: skins)
         canvas.quiet = true
         for _ in 0..<120 where !stage.ready { await wait(0.1) }
@@ -284,5 +281,15 @@ struct BubbleTest {
         canvas.startAnimating()
         try await check("pet.status().visible")
         print("PASS: WebKit, 23/20 joints, dual work, phases, skins, quiet and pause")
+        for url in [a,c] {
+            let raw = SantaEvent(state: "coding", label: "编辑代码", event: "PreToolUse", updatedAt: now, client: .cli)
+            try JSONEncoder().encode(raw).write(to: url, options: .atomic)
+        }
+        store.tick()
+        await wait(0.3)
+        precondition(bubble.lines.count == 4 && bubble.superview!.bounds.contains(bubble.frame))
+        precondition(bubble.lines.compactMap(\.agent).allSatisfy { AgentArtwork.icon($0).isValid })
+        precondition(menu().items[0].title == "任务面板（4）")
+        print("PASS: four client rows, icons and menu count")
     }
 }

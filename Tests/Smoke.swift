@@ -4,6 +4,17 @@ import AppKit
 struct Smoke {
     @MainActor static func main() throws {
         NSApplication.shared.setActivationPolicy(.prohibited)
+        let suite = "SlizmPetTests.\(UUID().uuidString)"
+        let prefs = UserDefaults(suiteName: suite)!
+        defer { prefs.removePersistentDomain(forName: suite) }
+        prefs.set(1.25, forKey: "slizmpet.scale")
+        PetPreferences.migrate(prefs)
+        precondition(prefs.double(forKey: "slizmpet.scale") == 1.25)
+        precondition(prefs.object(forKey: "slizmpet.edgeMode") == nil)
+        prefs.set(false, forKey: "slizmpet.dockOnDrop")
+        PetPreferences.migrate(prefs)
+        precondition(!prefs.bool(forKey: "slizmpet.dockOnDrop"))
+        print("PASS: SlizmPet migration preserves user settings")
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let codexURL = url.appendingPathExtension("codex")
         defer {
@@ -46,7 +57,7 @@ struct Smoke {
             store.tick()
             precondition(!store.isManualPreview && store.current.state == state)
         }
-        precondition(store.bubbleLines.isEmpty && store.lines.count == 2)
+        precondition(store.bubbleLines.isEmpty && store.lines.map(\.name) == ["Antigravity", "Codex", "Codex CLI", "agy CLI"])
         try send(.idle)
         precondition(store.bubbleLines.isEmpty)
         now += 1
@@ -58,11 +69,11 @@ struct Smoke {
         now += 5
         store.tick()
         precondition(store.bubbleLines.count == 1)
-        store.preview(.oops)
-        store.preview(.running)
+        store.preview(phase: .oops)
+        store.preview(phase: .running)
         store.clearPreview()
         precondition(store.current.state == .reading)
-        store.preview(.thinking)
+        store.preview(phase: .thinking)
         now += 1
         try send(.celebrate)
         now += 8
@@ -73,7 +84,7 @@ struct Smoke {
         precondition(store.current.state == .sleep)
         store.wake()
         precondition(store.current.state == .idle)
-        store.preview(.sleep)
+        store.preview(phase: .sleep)
         store.wake()
         precondition(!store.isManualPreview && store.current.state == .idle)
 
@@ -86,7 +97,7 @@ struct Smoke {
         }
         // The same timestamp across sources must not drop either event.
         try codex(.running, "执行命令")
-        precondition(store.lines.map(\.state) == [.coding, .running])
+        precondition(store.lines.map(\.state) == [.coding, .running, .idle, .idle])
         precondition(store.bubbleLines.map(\.name) == ["Antigravity", "Codex"])
         now += 1
         try codex(.celebrate, "本轮结束")
@@ -94,7 +105,7 @@ struct Smoke {
         precondition(store.bubbleLines.map(\.name) == ["Antigravity"])
         now += 8
         store.tick()
-        precondition(store.lines.map(\.state) == [.coding, .idle])
+        precondition(store.lines.map(\.state) == [.coding, .idle, .idle, .idle])
         precondition(store.bubbleLines.map(\.name) == ["Antigravity"])
         try codex(.oops, "工具出错")
         precondition(store.current.state == .oops)
@@ -103,12 +114,12 @@ struct Smoke {
         precondition(store.current.state == .coding)
         try codex(.reading, "查阅资料")
         precondition(store.current.state == .reading)
-        store.preview(.sleep)
+        store.preview(phase: .sleep)
         store.clearPreview()
         precondition(store.current.state == .reading)
         try Data("bad".utf8).write(to: url)
         store.tick()
-        precondition(store.lines.map(\.state) == [.coding, .reading])
+        precondition(store.lines.map(\.state) == [.coding, .reading, .idle, .idle])
         now += 300
         store.tick()
         precondition(store.current.state == .idle)
@@ -126,69 +137,5 @@ struct Smoke {
         precondition(store.bubbleLines.isEmpty)
         print("PASS: automatic bubble, no hover, single/dual agent, work > 3.2 seconds, completion and dismissal")
         print("PASS: independent events, priorities, expiration, preview recovery and malformed JSON")
-
-        let sprites = SantaSprites()
-        precondition(sprites.layers.count == SantaSprites.Part.allCases.count)
-        for width in [150, 188, 235, 282] {
-            let rect = NSRect(x: 0, y: 0, width: width, height: width)
-            let canvas = SantaCanvasView(frame: rect)
-            canvas.showSnow = false
-            let ctx = CGContext(data: nil, width: width, height: width, bitsPerComponent: 8, bytesPerRow: width * 4,
-                                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
-            NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: false)
-            // Sample the red hat, not floating props, to measure the actual pose.
-            func hatHeight() -> CGFloat {
-                let pixels = ctx.data!.assumingMemoryBound(to: UInt8.self)
-                for y in 0..<(width / 2) {
-                    for x in (width / 3)..<(width * 2 / 3) {
-                        let i = (y * width + x) * 4
-                        if pixels[i+3] > 220 && Int(pixels[i]) > Int(pixels[i+1]) + 55 {
-                            return CGFloat(width - y) * SantaCanvasView.logicalSize / CGFloat(width)
-                        }
-                    }
-                }
-                preconditionFailure("Missing Santa hat")
-            }
-            for quiet in [false, true] {
-                canvas.quiet = quiet
-                var seatedHeight: CGFloat = 0
-                for state in SantaState.allCases {
-                    canvas.state = state
-                    for dt: CGFloat in [0.05, 0.30, 0.6] {
-                        canvas.advanceSimulation(seconds: dt)
-                        canvas.draw(rect)
-                        let pixels = ctx.data!.assumingMemoryBound(to: UInt8.self)
-                        let opaque = (0..<(width * width)).filter { pixels[4 * $0 + 3] > 220 }.count
-                        precondition(opaque > width * width / 6 && opaque < width * width / 2)
-                        precondition(pixels[3] == 0)
-                    }
-                    switch state {
-                    case .idle: seatedHeight = hatHeight()
-                    case .sleep: precondition(hatHeight() <= seatedHeight + 4)
-                    case .thinking, .reading, .coding, .running:
-                        precondition(hatHeight() >= seatedHeight + 10, "Work pose too low: \(state)")
-                    default: break
-                    }
-                }
-                canvas.state = .thinking
-                canvas.advanceSimulation(seconds: 0.45)
-                for state in [SantaState.running, .thinking, .reading, .coding, .thinking] {
-                    canvas.state = state
-                    canvas.advanceSimulation(seconds: 0.12)
-                    canvas.draw(rect)
-                    precondition(hatHeight() >= seatedHeight + 10, "Sat down between tools")
-                }
-            }
-            for state in SantaState.allCases {
-                canvas.state = state
-                canvas.advanceSimulation(seconds: 0.03)
-            }
-            canvas.triggerHappyWave()
-            canvas.advanceSimulation(seconds: 0.3)
-            canvas.draw(rect)
-            NSGraphicsContext.current = nil
-        }
-        print("PASS: hook snapshots, previews, sleep/wake, 8 poses, 4 sizes, both motion modes, rapid switches")
-        print("PASS: seated rest, standing work, continuous posture across tool switches")
     }
 }

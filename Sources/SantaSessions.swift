@@ -19,12 +19,13 @@ struct SessionKey: Hashable {
 }
 
 struct SessionActivity: Equatable {
-    let key: SessionKey
+    var key: SessionKey
     let snapshot: SantaSnapshot
     let started: TimeInterval
     let project: String?
     let turn: String?
     let fromLog: Bool
+    var unclassified = false
     var ended: Bool { ["Stop", "Interrupt"].contains(snapshot.event) || snapshot.state == .celebrate }
     var line: StatusLine {
         StatusLine(name: key.agent.rawValue, state: snapshot.state, label: snapshot.label, phase: snapshot.phase, target: key)
@@ -46,7 +47,7 @@ struct EventTail {
     private var offset: UInt64 = 0
     private var skipPartial = false
 
-    mutating func read(_ url: URL, limit: Int, consume: (Data) -> Void) {
+    mutating func read(_ url: URL, limit: Int, header: ((Data?) -> Void)? = nil, consume: (Data) -> Void) {
         let fd = open(url.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
         guard fd >= 0 else { return }
         let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
@@ -56,6 +57,10 @@ struct EventTail {
         let size = UInt64(info.st_size)
         if inode != info.st_ino || size < offset { inode = info.st_ino; offset = 0; skipPartial = false }
         guard size > offset else { return }
+        if offset == 0, let header {
+            let bytes = try? file.read(upToCount: 65536)
+            header(bytes.flatMap { data in data.firstIndex(of: 10).map { data.subdata(in: 0..<$0) } })
+        }
         if size - offset > limit { offset = size - UInt64(limit); skipPartial = true }
         do {
             try file.seek(toOffset: offset)

@@ -96,7 +96,7 @@ private struct TaskRow: View {
         let tint = Color(nsColor: line.statusColor(dark: scheme == .dark))
         let project = task.project ?? (task.key.id.isEmpty ? "默认会话" : "会话 \(String(task.key.id.suffix(6)))")
         let available = agent.runningApp != nil
-        let hint = !available ? "\(agent.rawValue) 未运行" : task.key.deepLink == nil ? "切换到 \(agent.rawValue)" : "打开 Codex 会话"
+        let hint = agent.isCLI ? "请在原终端查看" : !available ? "\(agent.rawValue) 未运行" : task.key.deepLink == nil ? "切换到 \(agent.rawValue)" : "打开 Codex 会话"
         Button { task.key.focus() } label: {
             HStack(spacing: 10) {
                 Image(nsImage: AgentArtwork.icon(agent)).resizable().interpolation(.high).frame(width: 32, height: 32)

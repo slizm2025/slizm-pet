@@ -1,37 +1,89 @@
 import * as T from 'three';
 import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
-import model from 'pet-model';
 import {props} from './props.js';
 import {clamp,smooth,pulse,mixer,legs,celebration,writing,dispatching,typing} from './motion.js';
 
-const canvas=document.querySelector('canvas');
-const bridge=window.webkit?.messageHandlers?.santa;
 const modes=['idle','greeting','thinking','reading','searching','coding','drawing','running','dispatch','checking','waiting','reply','paused','oops','celebrate','sleep'];
 const {sin,cos,PI,abs,max,min}=Math;
 const vec=(...args)=>new T.Vector3(...args);
-const config={state:'idle',dual:false,quiet:false,snow:true,visible:true,drag:false,x:0,y:0};
-let gesture=-10,time=0,elapsed=0,yaw=0,automatic=!bridge;
-const motion=mixer(modes),{weights,age}=motion;
+const sides=[['L',-1],['R',1]];
+
+async function loadToy(fortune,signal){
+  const node=document.getElementById('model');
+  if(!node){
+    const response=await fetch(fortune?'fortune.glb':'studio.glb',{signal});
+    if(!response.ok)throw Error(`Model load failed: ${response.status}`);
+    return (await new GLTFLoader().parseAsync(await response.arrayBuffer(), '')).scene;
+  }
+  const bytes=Uint8Array.fromBase64?Uint8Array.fromBase64(node.textContent):Uint8Array.from(atob(node.textContent),c=>c.charCodeAt(0));
+  node.remove();node.textContent='';
+  const stream=new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'));
+  const buffer=await new Response(stream).arrayBuffer();
+  return (await new GLTFLoader().parseAsync(buffer,'')).scene;
+}
 
 // Solve in spine space, keeping the elbow out to the side of the belly.
+const dir=vec(),pole=vec(),elbow=vec(),axis=vec(),unit=vec(),inverse=new T.Quaternion();
 function reach(upper,lower,hand,target,side){
-  const dir=target.clone().sub(upper.position);
+  dir.subVectors(target,upper.position);
   const a=lower.position.length(), b=hand.position.length();
   const dist=clamp(dir.length(),abs(a-b)+.001,a+b-.001);
   dir.normalize();
   const along=(dist*dist+a*a-b*b)/(2*dist);
-  const pole=vec(side,-.68,-.36);
+  pole.set(side,-.68,-.36);
   pole.addScaledVector(dir,-pole.dot(dir)).normalize();
-  const elbow=dir.clone().multiplyScalar(along).addScaledVector(pole,Math.sqrt(max(0,a*a-along*along)));
-  upper.quaternion.setFromUnitVectors(lower.position.clone().normalize(),elbow.clone().normalize());
-  const wrist=dir.multiplyScalar(dist).sub(elbow).applyQuaternion(upper.quaternion.clone().invert());
-  lower.quaternion.setFromUnitVectors(hand.position.clone().normalize(),wrist.normalize());
+  elbow.copy(dir).multiplyScalar(along).addScaledVector(pole,Math.sqrt(max(0,a*a-along*along)));
+  upper.quaternion.setFromUnitVectors(axis.copy(lower.position).normalize(),unit.copy(elbow).normalize());
+  const wrist=dir.multiplyScalar(dist).sub(elbow).applyQuaternion(inverse.copy(upper.quaternion).invert());
+  lower.quaternion.setFromUnitVectors(axis.copy(hand.position).normalize(),wrist.normalize());
   hand.quaternion.copy(upper.quaternion).multiply(lower.quaternion).invert();
 }
 
-async function start(){
-  const renderer=new T.WebGLRenderer({canvas,alpha:true,antialias:true,powerPreference:'low-power'});
+function release(root){
+  const resources=new Set();
+  root.traverse(obj=>{
+    if(obj.geometry)resources.add(obj.geometry);
+    if(obj.skeleton)resources.add(obj.skeleton);
+    for(const material of [].concat(obj.material??[])){
+      if(resources.has(material))continue;
+      resources.add(material);
+      for(const value of Object.values(material))if(value?.isTexture)resources.add(value);
+    }
+  });
+  for(const resource of resources){
+    resource.dispose();
+    if(resource.isTexture)resource.image?.close?.();
+  }
+  root.clear();
+}
+
+export function mount(canvas,FORTUNE,hostBridge=window.hostBridge??window.webkit?.messageHandlers?.slizmpet){
+  const config={state:'idle',dual:false,quiet:false,snow:true,visible:true,drag:false,x:0,y:0};
+  let gesture=-10,time=0,elapsed=0,yaw=0,automatic=!hostBridge;
+  const motion=mixer(modes),{weights,age}=motion;
+  const controller=new AbortController();
+  const {signal}=controller;
+  let renderer,next=0;
   const scene=new T.Scene();
+  function dispose(){
+    if(signal.aborted)return;
+    controller.abort();
+    cancelAnimationFrame(next);
+    canvas.onpointerdown=canvas.onpointermove=canvas.onpointerleave=null;
+    canvas.onpointerup=canvas.onpointercancel=canvas.ondblclick=null;
+    release(scene);
+    renderer?.dispose();
+    renderer?.forceContextLoss();
+    if(window.pet?.dispose===dispose)delete window.pet;
+  }
+  start().catch(err=>{
+    if(signal.aborted)return;
+    dispose();console.error(err);hostBridge?.postMessage('error: '+err.message);
+  });
+  return dispose;
+
+async function start(){
+  renderer=new T.WebGLRenderer({canvas,alpha:true,antialias:true,powerPreference:'low-power'});
   const camera=new T.OrthographicCamera(-2,2,2,-2,.1,40);
   camera.position.set(0,3.32,12);camera.lookAt(0,1.78,0);
   function resize(){
@@ -39,13 +91,15 @@ async function start(){
     Object.assign(camera,{left:-w*scale,right:w*scale,top:h*scale,bottom:-h*scale});
     camera.updateProjectionMatrix();renderer.setPixelRatio(min(devicePixelRatio,2));renderer.setSize(w,h,false);
   }
-  resize();addEventListener('resize',resize);
+  resize();addEventListener('resize',resize,{signal});
   scene.add(new T.HemisphereLight(0xfff7ef,0xdac8e8,1.33));
   for(const [x,y,z,c,power] of [[-4,7,4,0xfff2dc,2.12],[4,2,2,0xd1eaff,.83],[1,4,-4,0xfff4da,2.6]]){
     const lamp=new T.DirectionalLight(c,power);lamp.position.set(x,y,z);scene.add(lamp);
   }
   const stage=new T.Group();scene.add(stage);
-  const {scene:toy}=await new GLTFLoader().parseAsync(model.buffer.slice(model.byteOffset,model.byteOffset+model.byteLength),'');
+  const toy=await loadToy(FORTUNE,signal);
+  if(signal.aborted){release(toy);return}
+  stage.add(toy);
   let painted=0;
   const joints={};toy.traverse(m=>{
     if(m.isBone) joints[m.name]=m;
@@ -83,16 +137,17 @@ async function start(){
   });
   if(Object.keys(joints).length!==(FORTUNE?23:20))throw Error('Missing armature');
   if(painted!==(FORTUNE?1:5))throw Error('Missing painted layers');
-  stage.add(toy);
   const {Hips,Spine,Head,Cap,Tassel,Scarf}=joints;
   const headRest=Head.position.clone(),throat=vec(0,.06,.245),anchor=vec();
-  const p=props(stage,Head);
+  const grip=vec(),offset=vec(),hand=vec(),neutral=vec();
+  const p=props(stage,Head,FORTUNE);
   // Held objects share the same coordinate frame as the wrist targets.
   Spine.add(p.book,p.lens,p.sign,p.palette,p.notes,p.brush,p.mail);
   const show=(obj,v)=>{obj.visible=v>.015;obj.scale.setScalar(max(.001,smooth(v)))};
-  let next=0,last=0,nod=0,dragging=null,gazeX=0,gazeY=0,held=0,dual=0;
+  let last=0,nod=0,dragging=null,gazeX=0,gazeY=0,held=0,dual=0;
   let nextBlink=2.64,blinkIndex=0,look=0,tilt=0,roll=0;
   function update(opts){
+    if(signal.aborted)return;
     if(opts.state && !modes.includes(opts.state))return;
     if(opts.state && config.state!==opts.state)elapsed=0;
     if(opts.wave && time-gesture>1.18)gesture=time;
@@ -168,7 +223,7 @@ async function start(){
       joints.Scroll.rotation.z=-.62+.53*celebrate+.029*breathe+.075*cheer;
       joints.Scroll.position.set(.125+.58*celebrate,.347+.314*celebrate+.013*breathe+.085*cheer,.615);
       show(joints.Scroll,scroll);
-      for(const [side,s] of [['L',-1],['R',1]]){
+      for(const [side,s] of sides){
         joints['Braid'+side].rotation.z=(nod-Head.rotation.z)*.78+.086*pace*sin(beat-.55)+.022*breathe+s*(.035+.124*march*march+.52*jump+.09*work);
         joints['Pearl'+side].rotation.z=(nod-Head.rotation.z)*1.64+.15*pace*sin(beat-.92)+.038*breathe-.55*Head.rotation.z;
       }
@@ -208,8 +263,8 @@ async function start(){
     // Work backwards from the tip, so each mark is made on the paper before the wrist lifts.
     const flick=energy*pen.flick,liftPen=energy*pen.lift;
     const angle=-.92+.105*flick,brushMix=checking/max(.00001,drawing+checking);
-    const tip=vec(-.17+.074*flick,.199*(1-row)+.045*flick,.083).applyQuaternion(p.notes.quaternion).add(p.notes.position);
-    const grip=tip.add(vec(-.535*sin(angle)+.055*liftPen,.535*cos(angle)+.06*liftPen,.041*liftPen));
+    grip.set(-.17+.074*flick,.199*(1-row)+.045*flick,.083).applyQuaternion(p.notes.quaternion).add(p.notes.position);
+    grip.add(offset.set(-.535*sin(angle)+.055*liftPen,.535*cos(angle)+.06*liftPen,.041*liftPen));
     show(p.brush,drawing+checking);p.brush.rotation.z=T.MathUtils.lerp(-.87-.18*stroke,angle,brushMix);
     p.brush.position.set(.316+.11*stroke,.661+.085*energy*cos(age.drawing*8.8),.733);
     p.brush.position.lerp(grip,brushMix);
@@ -225,7 +280,7 @@ async function start(){
       star.position.set((1.52+.084*cheer)*sin(a),2.03+1.75*cos(a)+.062*energy*sin(i+t*3),0);
       star.rotation.z=.33*sin(i+t*4*energy);
     });
-    for(const [side,s] of [['L',-1],['R',1]]){
+    for(const [side,s] of sides){
       const foot=joints['Foot'+side],kneeJoint=joints['Knee'+side];
       const {thigh,knee,tilt:toe}=legs(-kneeJoint.position.y,-foot.position.y,seated,pace,beat,s,depth,FORTUNE);
       joints['Leg'+side].rotation.set(thigh+.15*drag,0,s*.16*seated);
@@ -234,12 +289,12 @@ async function start(){
 
       // Sum target positions in one coordinate space before solving the elbow. Repeated
       // lerps would pull the hands back toward the rest pose midway between clips.
-      const neutral=vec(.686*s,.115,.164),hand=neutral.clone();
+      neutral.set(.686*s,.115,.164);hand.copy(neutral);
       const go=(v,x,y,z)=>{
         hand.x+=v*(s*x-neutral.x);hand.y+=v*(y-neutral.y);hand.z+=v*(z-neutral.z);
       };
       if(FORTUNE){
-        const hold=vec(.151*s,.427*s,.008).applyQuaternion(joints.Scroll.quaternion).add(joints.Scroll.position);
+        const hold=offset.set(.151*s,.427*s,.008).applyQuaternion(joints.Scroll.quaternion).add(joints.Scroll.position);
         go(idle,s*hold.x,hold.y,hold.z);
       }else go(idle,.303,.41+.334*sip,.616+.09*sip);
       go(sleep,.452,.113+.015*breathe,.422);
@@ -258,12 +313,12 @@ async function start(){
         go(searching,.532+.21*scan,.859+.045*breathe,.69);
         go(dispatch,.535+.301*send,.537+.363*send,.582-.186*send);
         go(waiting,1.003,.617+.034*breathe,.283);
-        hand.lerp(vec(.962+.132*sweep,1.071+.052*sweep*sweep,.316),wave);
+        hand.lerp(offset.set(.962+.132*sweep,1.071+.052*sweep*sweep,.316),wave);
       }else{
         go(checking,.433,.296,.593);
         go(drawing,.478,p.palette.position.y-.084,.608);
       }
-      hand.lerp(vec(1.026*s,.384,.073),drag);
+      hand.lerp(offset.set(1.026*s,.384,.073),drag);
       reach(joints['Arm'+side],joints['Elbow'+side],joints['Hand'+side],hand,s);
       if(FORTUNE){
         joints['Hand'+side].rotateZ(-.52*idle*(1-click)+.29*s*running+(s>0?wave*(.86-.43*sweep)-.26*(drawing+checking):0));
@@ -272,6 +327,7 @@ async function start(){
       }
     }
     renderer.render(scene,camera);
+    hostBridge?.rendered?.(canvas);
   }
   function tick(ms){
     next=0;if(!config.visible)return;
@@ -280,7 +336,7 @@ async function start(){
     if(ms-last>=1000/fps-1){animate(min(.2,(ms-last)/1000));last=ms}
     if(!next)next=requestAnimationFrame(tick);
   }
-  if(!bridge){
+  if(!hostBridge){
     document.body.classList.add('preview');
     canvas.onpointerdown=e=>{dragging=[e.clientX,yaw];canvas.setPointerCapture(e.pointerId)};
     canvas.onpointermove=e=>{
@@ -292,8 +348,8 @@ async function start(){
     canvas.onpointercancel=()=>dragging=null;
     canvas.ondblclick=()=>{automatic=true;yaw=0};
   }
-  window.pet={update:opts=>{automatic=false;update(opts)},status:()=>({...config,weights:{...weights},time,yaw,bones:Object.keys(joints).length})};
+  window.pet={dispose,update:opts=>{automatic=false;update(opts)},status:()=>({...config,weights:{...weights},time,yaw,bones:Object.keys(joints).length})};
   animate(0);next=requestAnimationFrame(tick);
-  bridge?.postMessage('ready');
+  hostBridge?.postMessage('ready');
 }
-start().catch(err=>{console.error(err);bridge?.postMessage('error: '+err.message)});
+}

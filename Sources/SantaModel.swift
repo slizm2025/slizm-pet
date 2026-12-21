@@ -1,53 +1,64 @@
 import AppKit
 import Foundation
 
+enum PetPreferences {
+    static func migrate(_ defaults: UserDefaults = .standard) {
+        let marker = "slizmpet.migratedPreferences"
+        guard !defaults.bool(forKey: marker) else { return }
+        // Import only supported settings, never the retired automatic docking flag.
+        for id in ["local.santapet.studio4", "local.slizm.pet"] {
+            guard let old = defaults.persistentDomain(forName: id) else { continue }
+            for key in ["skin", "scale", "originX", "originY", "dockOnDrop", "showSnow",
+                        "activityBubble", "quiet", "logFallback"] {
+                let name = "slizmpet.\(key)"
+                if defaults.object(forKey: name) == nil, let value = old["santaPet.\(key)"] {
+                    defaults.set(value, forKey: name)
+                }
+            }
+        }
+        defaults.set(true, forKey: marker)
+    }
+}
+
 enum PetSkin: String, CaseIterable {
     case fortune
     case studio
-    case santa
-
-    var is3D: Bool { self == .studio || self == .fortune }
 
     var displayName: String {
-        "\(shortName) · \(is3D ? "3D" : "2.5D")"
+        shortName
     }
 
     var shortName: String {
         switch self {
         case .fortune: return "锦福"
         case .studio: return "绘本圣诞"
-        case .santa: return "经典圣诞"
         }
     }
 
     var accessibilityName: String {
         switch self {
         case .fortune: return "锦福"
-        case .studio, .santa: return "圣诞老人"
+        case .studio: return "圣诞老人"
         }
     }
 
     var snowMenuTitle: String {
         switch self {
         case .fortune: return "飘落花瓣"
-        case .studio, .santa: return "飘雪"
+        case .studio: return "飘雪"
         }
     }
 
     var statusIconPath: String? {
         switch self {
         case .fortune: return Bundle.main.url(forResource: "FortuneIcon", withExtension: "png")?.path
-        case .studio, .santa:
+        case .studio:
             return Bundle.main.url(forResource: "portrait", withExtension: "png", subdirectory: "Sprites")?.path
         }
     }
 
     func defaultBubble(for state: SantaState) -> String {
-        if is3D {
-            if self == .fortune && state == .idle { return "抱福小憩" }
-            if state == .coding { return "敲键盘写代码" }
-            if state == .running { return "执行任务中" }
-        }
+        if self == .fortune && state == .idle { return "抱福小憩" }
         return state.defaultBubble
     }
 }
@@ -62,25 +73,12 @@ enum SantaState: String, CaseIterable, Decodable {
     case oops
     case sleep
 
-    var displayName: String {
-        switch self {
-        case .idle: return "待机（热可可）"
-        case .thinking: return "思考中"
-        case .reading: return "查阅中"
-        case .coding: return "打包礼物（写代码）"
-        case .running: return "施展魔法（跑命令）"
-        case .celebrate: return "庆祝完成"
-        case .oops: return "小状况"
-        case .sleep: return "打盹"
-        }
-    }
-
     var defaultBubble: String {
         switch self {
         case .idle: return "喝口热可可"
         case .thinking: return "让我想想…"
         case .reading: return "翻阅资料中"
-        case .coding: return "打包代码礼物"
+        case .coding: return "敲键盘写代码"
         case .running: return "执行任务中"
         case .celebrate: return "搞定啦！"
         case .oops: return "咦，有点小状况"
@@ -93,12 +91,15 @@ enum SantaState: String, CaseIterable, Decodable {
 enum Agent: String, CaseIterable {
     case antigravity = "Antigravity"
     case codex = "Codex"
+    case codexCLI = "Codex CLI"
+    case agyCLI = "agy CLI"
 
+    var isCLI: Bool { self == .codexCLI || self == .agyCLI }
     var bundleID: String { self == .codex ? "com.openai.codex" : "com.google.antigravity" }
-    var runningApp: NSRunningApplication? { NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).first }
+    var runningApp: NSRunningApplication? { isCLI ? nil : NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).first }
 }
 
-// Phases refine the existing hook protocol without adding states to the 2D renderers.
+// Phases refine the existing hook protocol without changing its wire format.
 enum StudioPhase: String, CaseIterable {
     case idle, greeting, thinking, reading, searching, coding, drawing, running
     case dispatch, checking, waiting, reply, paused, oops, celebrate, sleep
@@ -188,11 +189,11 @@ struct SantaSnapshot: Equatable {
 
     var lifetime: TimeInterval {
         switch state {
-        case .oops: return 6
+        case .oops: return event == "Stop" ? 20 : 6
         case .celebrate: return 8
         case .idle where phase == .waiting || phase == .reply: return 300
         case .idle, .sleep: return 12
-        case .thinking: return 120
+        case .thinking: return 360
         case .reading, .coding, .running: return 300
         }
     }
@@ -236,7 +237,7 @@ struct StatusLine: Equatable {
 @MainActor
 final class SantaStateStore {
     var onChange: ((SantaSnapshot, Bool) -> Void)?
-    var activeSkin: PetSkin = .santa
+    var activeSkin: PetSkin = .fortune
     private(set) var current = SantaSnapshot(state: .idle, label: SantaState.idle.defaultBubble, event: "boot", updatedAt: 0)
     private(set) var isManualPreview = false
     private let files: [Agent: URL]
@@ -304,7 +305,7 @@ final class SantaStateStore {
         let dir = home.appendingPathComponent(".gemini/santa-pet", isDirectory: true)
         let codex = ProcessInfo.processInfo.environment["CODEX_HOME"].map { URL(fileURLWithPath: $0) } ?? home.appendingPathComponent(".codex")
         logRoot = file == nil && codexFile == nil ? codex.appendingPathComponent("sessions") : nil
-        logsEnabled = UserDefaults.standard.object(forKey: "santaPet.logFallback") as? Bool ?? true
+        logsEnabled = UserDefaults.standard.object(forKey: "slizmpet.logFallback") as? Bool ?? true
         let first = file ?? dir.appendingPathComponent("state.json")
         files = [.antigravity: first, .codex: codexFile ?? (file == nil ? dir.appendingPathComponent("codex.json") : first.appendingPathExtension("codex"))]
     }
@@ -341,7 +342,7 @@ final class SantaStateStore {
 
     func toggleLogs() {
         logsEnabled.toggle()
-        UserDefaults.standard.set(logsEnabled, forKey: "santaPet.logFallback")
+        UserDefaults.standard.set(logsEnabled, forKey: "slizmpet.logFallback")
         logMonitor?.stop()
         logMonitor = nil
         records = records.filter { !$0.value.fromLog }
@@ -359,12 +360,6 @@ final class SantaStateStore {
         }
     }
 
-    func preview(_ state: SantaState) {
-        isManualPreview = true
-        current = SantaSnapshot(state: state, label: activeSkin.defaultBubble(for: state), event: "preview", updatedAt: clock())
-        onChange?(current, true)
-    }
-
     func preview(phase: StudioPhase) {
         isManualPreview = true
         current = SantaSnapshot(state: phase.base, label: phase.title(activeSkin), event: "preview",
@@ -374,7 +369,7 @@ final class SantaStateStore {
 
     func refreshLabelForSkin() {
         if isManualPreview || sessions.isEmpty {
-            current.label = activeSkin.is3D && isManualPreview ? current.phase.title(activeSkin) : activeSkin.defaultBubble(for: current.state)
+            current.label = isManualPreview ? current.phase.title(activeSkin) : activeSkin.defaultBubble(for: current.state)
             onChange?(current, true)
         }
     }
@@ -415,9 +410,31 @@ final class SantaStateStore {
 
     private func accept(_ raw: SantaEvent, agent: Agent, now: TimeInterval, fromLog: Bool = false) -> Bool {
         guard let state = SantaState(rawValue: raw.state), raw.updatedAt > 0, raw.updatedAt <= now + 5 else { return false }
-        observed.insert(agent)
         guard now - raw.updatedAt < 600 else { return false }
-        let key = SessionKey(agent: agent, id: SantaEvent.identifier(raw.session) ?? "")
+        let id = SantaEvent.identifier(raw.session) ?? ""
+        var client = raw.client
+        if client == nil, agent == .antigravity, let root = files[agent]?.deletingLastPathComponent().deletingLastPathComponent() {
+            client = PetClient.antigravity(session: id, root: root)
+        }
+        let cli: Agent = agent == .codex ? .codexCLI : .agyCLI
+        let desktopKey = SessionKey(agent: agent, id: id)
+        let cliKey = SessionKey(agent: cli, id: id)
+        if client == nil, !id.isEmpty, records[cliKey] != nil {
+            // An untagged fallback must not create a duplicate desktop row or close both clients.
+            guard records[desktopKey] == nil else { return false }
+            client = .cli
+        }
+        let key = client == .cli ? cliKey : desktopKey
+        // A typed session_meta can arrive after an old hook. Preserve the hook's priority and timer.
+        if client == .cli, !id.isEmpty, records[cliKey] == nil, var legacy = records[desktopKey], legacy.unclassified {
+            records[desktopKey] = nil
+            legacy.key = cliKey
+            legacy.unclassified = false
+            records[cliKey] = legacy
+        } else if client == .desktop {
+            records[desktopKey]?.unclassified = false
+        }
+        observed.insert(key.agent)
         let old = records[key]
         let snap = SantaSnapshot(state: state, label: raw.label ?? state.defaultBubble, event: raw.event ?? "", updatedAt: raw.updatedAt)
         let turn = SantaEvent.identifier(raw.turn)
@@ -434,7 +451,8 @@ final class SantaStateStore {
         }
         let restart = starting || newTurn || (old?.ended == true && !["Stop", "Interrupt"].contains(snap.event))
         records[key] = SessionActivity(key: key, snapshot: snap, started: restart ? raw.updatedAt : old?.started ?? raw.updatedAt,
-            project: SantaEvent.projectName(raw.project) ?? old?.project, turn: turn ?? old?.turn, fromLog: fromLog)
+            project: SantaEvent.projectName(raw.project) ?? old?.project, turn: turn ?? old?.turn, fromLog: fromLog,
+            unclassified: client == nil && (old?.unclassified ?? true))
         return now - raw.updatedAt < snap.lifetime
     }
 

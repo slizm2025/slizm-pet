@@ -16,11 +16,15 @@ final class SantaEdgePet: NSButton {
 
     required init?(coder: NSCoder) { fatalError() }
 
-    private func pose(_ name: String) -> NSImage? {
-        if let cached = poses[name] { return cached }
+    static func artwork(_ name: String) -> NSImage? {
         let url = Bundle.main.url(forResource: name, withExtension: "png", subdirectory: "Edge")
             ?? URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Resources/Edge/\(name).png")
-        guard let bitmap = NSImage(contentsOf: url), bitmap.isValid else { return nil }
+        return NSImage(contentsOf: url)
+    }
+
+    private func pose(_ name: String) -> NSImage? {
+        if let cached = poses[name] { return cached }
+        guard let bitmap = Self.artwork(name), bitmap.isValid else { return nil }
         poses[name] = bitmap
         return bitmap
     }
@@ -40,7 +44,7 @@ final class SantaEdgePet: NSButton {
 
     func update(skin: PetSkin, sleeping: Bool) {
         let idle = "\(skin.rawValue)-idle"
-        let name = sleeping && skin.is3D ? "\(skin.rawValue)-sleep" : idle
+        let name = sleeping ? "\(skin.rawValue)-sleep" : idle
         guard name != poseName else { return }
         poseName = name
         image = pose(name) ?? pose(idle) ?? NSImage(systemSymbolName: "gift", accessibilityDescription: nil)

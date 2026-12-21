@@ -31,16 +31,16 @@ final class SantaWindowController: NSObject, NSMenuDelegate {
         let sessions: [SessionKey: TimeInterval]
     }
     private var dock: Dock?
-    private let edgeKey = "santaPet.dockOnDrop"
+    private let edgeKey = "slizmpet.dockOnDrop"
     private(set) var edgeMode: Bool
 
-    private let posKeyX = "santaPet.originX"
-    private let posKeyY = "santaPet.originY"
-    private let scaleKey = "santaPet.scale"
-    private let snowKey = "santaPet.showSnow"
-    private let bubbleKey = "santaPet.activityBubble"
-    private let quietKey = "santaPet.quiet"
-    private let skinKey = "santaPet.skin"
+    private let posKeyX = "slizmpet.originX"
+    private let posKeyY = "slizmpet.originY"
+    private let scaleKey = "slizmpet.scale"
+    private let snowKey = "slizmpet.showSnow"
+    private let bubbleKey = "slizmpet.activityBubble"
+    private let quietKey = "slizmpet.quiet"
+    private let skinKey = "slizmpet.skin"
 
     private var petScale: CGFloat
     private var showsActivity: Bool
@@ -245,7 +245,7 @@ final class SantaWindowController: NSObject, NSMenuDelegate {
             Task { @MainActor in
                 guard let self, !self.bubbleVisible else { return }
                 self.bubble.update([])
-                if let dock = self.dock { self.layoutDock(dock) }
+                self.layoutSubviewsForCurrentScale()
             }
         }
     }
@@ -257,7 +257,7 @@ final class SantaWindowController: NSObject, NSMenuDelegate {
         }
         let spriteSize = round(SantaCanvasView.logicalSize * newScale)
         let winW = max(230.0, spriteSize + 36.0)
-        let winH = spriteSize + 102.0
+        let winH = spriteSize + max(102, bubble.intrinsicContentSize.height + 6)
 
         var frame = panel.frame
         let centerX = frame.midX
@@ -285,6 +285,13 @@ final class SantaWindowController: NSObject, NSMenuDelegate {
             height: spriteSize
         )
         let bs = bubble.intrinsicContentSize
+        let required = spriteSize + max(102, bs.height + 6)
+        if panel.frame.height != required {
+            var frame = panel.frame
+            frame.size.height = required
+            panel.setFrame(frame, display: true)
+            fitToScreen()
+        }
         bubble.frame = NSRect(
             x: (container.bounds.width - bs.width) / 2.0,
             y: bubbleY,
@@ -344,12 +351,13 @@ final class SantaWindowController: NSObject, NSMenuDelegate {
 
     private func updateStatusTip() {
         let rows = agentRows.map { "\($0.caption) · \($0.activity.title)" }
-        statusItem?.button?.toolTip = ([activeSkin.shortName] + rows).joined(separator: "\n")
+        statusItem?.button?.toolTip = (["SlizmPet · \(activeSkin.shortName)"] + rows).joined(separator: "\n")
     }
 
     private func setupStatusItem() {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         self.statusItem = item
+        item.button?.setAccessibilityLabel("SlizmPet")
         updateStatusButtonIcon()
         let menu = NSMenu()
         menu.delegate = self
@@ -414,10 +422,10 @@ final class SantaWindowController: NSObject, NSMenuDelegate {
         ]
         for (heading, phases) in groups {
             previews.addItem(.sectionHeader(title: heading))
-            for phase in phases where activeSkin.is3D || phase.rawValue == phase.base.rawValue {
-                let title = activeSkin.is3D ? phase.title(activeSkin) : phase.base.displayName
+            for phase in phases {
+                let title = phase.title(activeSkin)
                 let preview = StatusLine(name: "预览", state: phase.base, label: title, phase: phase)
-                let selected = activeSkin.is3D ? store.current.phase == phase : store.current.state == phase.base
+                let selected = store.current.phase == phase
                 add(title, preview.activity.symbol, #selector(handlePreview(_:)), to: previews,
                     value: phase.rawValue, checked: store.isManualPreview && selected)
             }
@@ -442,7 +450,7 @@ final class SantaWindowController: NSObject, NSMenuDelegate {
         add("重置位置", "scope", #selector(handleResetPos), to: menu)
         if panel.isVisible { add("暂时隐藏", "eye.slash", #selector(handleToggleVisibility), to: menu) }
         menu.addItem(.separator())
-        add("退出 slizm-pet", "power", #selector(handleQuit), to: menu, key: "q")
+        add("退出 SlizmPet", "power", #selector(handleQuit), to: menu, key: "q")
     }
 
     @objc private func focusAgent(_ sender: NSMenuItem) {
@@ -450,7 +458,7 @@ final class SantaWindowController: NSObject, NSMenuDelegate {
     }
 
     private func select(_ line: StatusLine) {
-        if line.count > 1 { showTasks() }
+        if line.count > 1 || line.agent?.isCLI == true { showTasks() }
         else if let target = line.target { target.focus() }
         else { line.agent?.runningApp?.activate(options: []) }
     }
@@ -481,7 +489,7 @@ final class SantaWindowController: NSObject, NSMenuDelegate {
     @objc private func handlePreview(_ sender: NSMenuItem) {
         guard let raw = sender.representedObject as? String,
               let phase = StudioPhase(rawValue: raw) else { return }
-        if activeSkin.is3D { store.preview(phase: phase) } else { store.preview(phase.base) }
+        store.preview(phase: phase)
         if !panel.isVisible { handleToggleVisibility() }
     }
 

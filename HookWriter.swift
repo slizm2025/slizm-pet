@@ -1,5 +1,39 @@
 import Foundation
 
+// Inspect executable names only. Shell wrappers can sit between the hook and the client.
+func hookClient(codex: Bool, session: String?) -> PetClient? {
+    let env = ProcessInfo.processInfo.environment
+    if let value = env["SLIZMPET_CLIENT"], let client = PetClient(rawValue: value) { return client }
+    #if HOOK_TEST
+    let root = URL(fileURLWithPath: env["SANTA_TEST_DIR"] ?? "/dev/null")
+    #else
+    let root = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".gemini")
+    #endif
+    if !codex, let client = PetClient.antigravity(session: session, root: root) { return client }
+    #if !HOOK_TEST
+    var pid = getppid()
+    for _ in 0..<8 where pid > 1 {
+        var path = [CChar](repeating: 0, count: 4096)
+        if proc_pidpath(pid, &path, 4096) > 0 {
+            let executable = String(cString: path).lowercased()
+            let name = (executable as NSString).lastPathComponent
+            if codex {
+                if executable.contains("/codex.app/contents/") || executable.contains("/chatgpt.app/contents/") { return .desktop }
+                if name == "codex" || name.hasPrefix("codex-aarch64-") || name.hasPrefix("codex-x86_64-") { return .cli }
+            } else {
+                if name == "agy" { return .cli }
+                if executable.contains("/antigravity.app/contents/") { return .desktop }
+            }
+        }
+        var info = proc_bsdinfo()
+        let size = Int32(MemoryLayout.size(ofValue: info))
+        guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size else { break }
+        pid = pid_t(info.pbi_ppid)
+    }
+    #endif
+    return nil
+}
+
 func publish(_ event: SantaEvent, file: String) throws {
     let fm = FileManager.default
     #if HOOK_TEST

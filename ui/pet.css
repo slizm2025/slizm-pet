@@ -1,0 +1,14 @@
+html, body, canvas { margin: 0; width: 100%; height: 100%; overflow: hidden; }
+body { touch-action: none; user-select: none; -webkit-user-select: none; cursor: grab; }
+body:active { cursor: grabbing; }
+canvas, img { position: absolute; pointer-events: none; }
+img { left: 50%; translate: -50% 0; transform-origin: bottom; }
+.fortune img { width: 50%; bottom: 5.16%; }
+.studio img { width: 63.55%; bottom: 4.19%; }
+.edge { cursor: pointer; }
+.quiet img { animation: none; }
+.edge img { width: auto; max-width: calc(100% - 10px); max-height: 72px; bottom: 6px; }
+@media (prefers-reduced-motion: no-preference) {
+  img { animation: breathe 1.85s ease-in-out alternate infinite; }
+  @keyframes breathe { to { transform: scaleY(1.009); } }
+}

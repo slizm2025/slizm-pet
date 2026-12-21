@@ -122,9 +122,10 @@ if let obj = (try? JSONSerialization.jsonObject(with: rawData)) as? [String: Any
     }
 
     let workspace = (obj["workspacePaths"] as? [String])?.first ?? obj["cwd"] as? String
+    let session = SantaEvent.identifier(obj["conversationId"] as? String)
     let snapshot = SantaEvent(state: state, label: label, event: eventName, updatedAt: Date().timeIntervalSince1970,
-                              session: SantaEvent.identifier(obj["conversationId"] as? String),
-                              project: SantaEvent.projectName(workspace))
+                              session: session, project: SantaEvent.projectName(workspace),
+                              client: hookClient(codex: false, session: session))
     try? publish(snapshot, file: "state.json")
 }
 

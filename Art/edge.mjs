@@ -28,7 +28,6 @@ function trim(name, source) {
   console.log(name, width, height);
 }
 
-for (const [skin, scene] of [['fortune', 'Fortune'], ['studio', 'SantaPet']]) {
+for (const [skin, scene] of [['fortune', 'Fortune'], ['studio', 'SlizmPet']]) {
   for (const pose of ['idle', 'sleep']) trim(`${skin}-${pose}`, `build/checks/${scene}-620-${pose}.png`);
 }
-trim('santa-idle', 'Sources/Resources/Sprites/idle.png');

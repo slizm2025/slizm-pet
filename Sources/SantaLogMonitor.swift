@@ -39,10 +39,16 @@ final class CodexLogMonitor {
         var tail = EventTail()
         var project: String?
         var turn: String?
+        var client: PetClient?
+    }
+    private struct Header: Decodable {
+        struct Metadata: Decodable { let source: String?; let originator: String? }
+        let type: String
+        let payload: Metadata
     }
     private let root: URL
     private var cursors: [URL: Cursor] = [:]
-    private let queue = DispatchQueue(label: "slizm.pet.codex.metadata", qos: .utility)
+    private let queue = DispatchQueue(label: "slizmpet.codex.metadata", qos: .utility)
     private var timer: DispatchSourceTimer?
     private let decoder = JSONDecoder()
     private let iso = ISO8601DateFormatter()
@@ -90,7 +96,13 @@ final class CodexLogMonitor {
             let initial = cursors[url] == nil
             var cursor = cursors[url] ?? Cursor()
             var batch: [SantaEvent] = []
-            cursor.tail.read(url, limit: 256 * 1024) { data in
+            // The initial tail often starts long after session_meta. Recheck on rotation.
+            var client = cursor.client
+            cursor.tail.read(url, limit: 256 * 1024, header: { [decoder] bytes in
+                client = nil
+                guard let bytes, let row = try? decoder.decode(Header.self, from: bytes), row.type == "session_meta" else { return }
+                client = PetClient.codex(source: row.payload.source, originator: row.payload.originator)
+            }) { data in
                 guard let row = try? decoder.decode(Row.self, from: data) else { return }
                 if row.type == "turn_context" || row.type == "session_meta" {
                     cursor.project = SantaEvent.projectName(row.payload.cwd) ?? cursor.project
@@ -98,11 +110,12 @@ final class CodexLogMonitor {
                 }
                 guard let (state, label, name) = row.activity,
                       let time = iso.date(from: row.timestamp) ?? seconds.date(from: row.timestamp),
-                      (-5...120).contains(now.timeIntervalSince(time)) else { return }
+                      (-5...360).contains(now.timeIntervalSince(time)) else { return }
                 cursor.turn = SantaEvent.identifier(row.payload.turn_id) ?? cursor.turn
                 batch.append(SantaEvent(state: state, label: label, event: name, updatedAt: time.timeIntervalSince1970,
-                                        session: id, project: cursor.project, turn: cursor.turn))
+                                        session: id, project: cursor.project, turn: cursor.turn, client: client))
             }
+            cursor.client = client
             next[url] = cursor
             if initial, var latest = batch.last {
                 // Recover only the latest state. Expired terminal events clear stale work in the store.

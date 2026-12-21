@@ -64,7 +64,8 @@ func observe() throws {
     let event = try JSONDecoder().decode(Event.self, from: FileHandle.standardInput.readDataToEndOfFile())
     guard let (state, label) = event.status else { return }
     try publish(SantaEvent(state: state, label: label, event: event.name, updatedAt: Date().timeIntervalSince1970,
-                           session: event.session, project: event.project, turn: event.turn), file: "codex.json")
+                           session: event.session, project: event.project, turn: event.turn,
+                           client: hookClient(codex: true, session: event.session)), file: "codex.json")
 }
 
 // A failed status update must not change the outcome of an agent action.

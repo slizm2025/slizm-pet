@@ -1,0 +1,14 @@
+{
+  "productName": "SlizmPet Preview",
+  "identifier": "local.slizmpet.preview",
+  "build": { "frontendDist": "../../build/tauri" },
+  "app": {
+    "macOSPrivateApi": true,
+    "withGlobalTauri": true,
+    "windows": [],
+    "security": {
+      "csp": "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self' blob: ipc: http://ipc.localhost"
+    }
+  },
+  "bundle": { "active": true, "icon": ["../../Art/FortuneIcon.png", "../../build/pet.ico", "../../Sources/Resources/SlizmPet.icns"], "macOS": { "minimumSystemVersion": "14.0", "signingIdentity": "-" } }
+}

@@ -9,11 +9,11 @@ fi
 npm run scene
 swiftc -O Sources/SantaEvent.swift HookWriter.swift CodexHook/main.swift -o build/santa-codex-hook
 swiftc -O Sources/SantaEvent.swift HookWriter.swift SantaHook/main.swift -o build/santa-hook
-app=slizm-pet.app
+app=SlizmPet.app
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-swiftc -O Sources/*.swift -o "$app/Contents/MacOS/slizm-pet"
-cp -R Sources/Resources/. "$app/Contents/Resources/"
-cp build/SantaPet.html build/Fortune.html Art/FortuneIcon.png "$app/Contents/Resources/"
+swiftc -O Sources/*.swift -o "$app/Contents/MacOS/SlizmPet"
+rsync -a --delete --include='/Sprites/portrait.png' --exclude='/Sprites/*' --delete-excluded Sources/Resources/ "$app/Contents/Resources/"
+cp build/SlizmPet.html build/Fortune.html Art/FortuneIcon.png "$app/Contents/Resources/"
 cp Info.plist "$app/Contents/"
 codesign --force --sign - "$app"
 codesign --verify --strict "$app"

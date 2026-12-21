@@ -1,0 +1,18 @@
+[package]
+name = "pet-hooks"
+version = "4.8.1"
+edition = "2021"
+publish = false
+
+[dependencies]
+pet-core.workspace = true
+serde_json.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = ["Win32_System_Diagnostics_ToolHelp", "Win32_System_Threading"] }
+
+[features]
+isolated = []

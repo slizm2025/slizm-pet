@@ -39,7 +39,7 @@ function star(p,c,x,y,z,r){
   return mesh(p,new T.ExtrudeGeometry(shape,{depth:.024,bevelSegments:2,bevelSize:.009,bevelThickness:.009}),c,x,y,z);
 }
 
-export function props(root,head){
+export function props(root,head,FORTUNE){
   const group=(p=root)=>{ const g=new T.Group(); p.add(g); return g; };
   const glasses=group(head);
   const lids=group(head);
