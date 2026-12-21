@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>SlizmPet · 控制中心</title>
+  <link rel="stylesheet" href="menu.css">
+  <script defer src="menu.js"></script>
+</head>
+<body class="cc">
+  <div class="sheet" role="dialog" aria-label="SlizmPet 控制中心">
+    <header class="cc-head">
+      <div class="cc-brand">
+        <div class="cc-avatar"><img id="avatar" src="fortune-idle.png" alt=""></div>
+        <div class="cc-id">
+          <div class="cc-title">SlizmPet</div>
+          <div class="cc-sub" id="subtitle">待机中</div>
+        </div>
+      </div>
+      <div class="cc-quick">
+        <button type="button" class="icon-btn" id="btn-show" title="显示 / 展开"></button>
+        <button type="button" class="icon-btn" id="btn-tasks" title="任务面板"></button>
+      </div>
+    </header>
+
+    <section class="card live-card" id="live-card" hidden>
+      <div class="card-label"><span>活跃会话</span><span class="pill-count" id="live-count"></span></div>
+      <div class="live-list" id="live-list"></div>
+    </section>
+
+    <section class="card">
+      <div class="seg" id="skin-seg" role="radiogroup" aria-label="切换角色">
+        <button type="button" data-action="fortune" role="radio">锦福</button>
+        <button type="button" data-action="studio" role="radio">绘本圣诞</button>
+      </div>
+      <div class="size-row">
+        <span class="size-label">大小</span>
+        <input id="size-range" type="range" min="80" max="150" step="10" value="100" aria-label="角色大小">
+        <span class="size-val" id="size-val">100%</span>
+      </div>
+    </section>
+
+    <nav class="tabs" id="tabs" role="tablist">
+      <button type="button" role="tab" data-tab="settings" aria-selected="true">设置</button>
+      <button type="button" role="tab" data-tab="sound" aria-selected="false">音效</button>
+      <button type="button" role="tab" data-tab="motion" aria-selected="false">动作</button>
+    </nav>
+
+    <div class="panes">
+      <section class="pane" data-pane="settings">
+        <div class="card toggle-list" id="toggle-list"></div>
+        <div class="card hook-card">
+          <div class="hook-top">
+            <span class="hook-title">Antigravity 原生 Hook</span>
+            <div class="hook-btns">
+              <button type="button" class="chip accent" data-action="ag-install">安装 / 更新</button>
+              <button type="button" class="chip" data-action="ag-remove">卸载</button>
+            </div>
+          </div>
+          <div class="hook-msg" id="hook-msg" hidden></div>
+        </div>
+      </section>
+
+      <section class="pane" data-pane="sound" hidden>
+        <div class="card toggle-list" id="sound-toggle"></div>
+        <div class="card sound-card">
+          <div class="card-label"><span>提示音色</span><button type="button" class="link-btn" data-action="sound-test">试听</button></div>
+          <div class="tone-grid" id="tone-grid"></div>
+          <div class="card-label vol-label"><span>音量</span><span class="pill-count" id="vol-val">50%</span></div>
+          <div class="seg seg-4" id="vol-seg"></div>
+        </div>
+      </section>
+
+      <section class="pane" data-pane="motion" hidden>
+        <div class="card motion-card">
+          <div class="motion-head" id="preview-bar" hidden>
+            <span class="preview-tag">预览中</span>
+            <button type="button" class="chip accent" data-action="live">恢复实时</button>
+          </div>
+          <div id="motion-groups"></div>
+        </div>
+      </section>
+    </div>
+
+    <footer class="cc-foot">
+      <button type="button" class="foot-btn" data-action="reset" id="btn-reset">重置位置</button>
+      <button type="button" class="foot-btn" data-action="hide" id="btn-hide">隐藏</button>
+      <button type="button" class="foot-btn danger" data-action="quit" id="btn-quit">退出</button>
+    </footer>
+  </div>
+</body>
+</html>

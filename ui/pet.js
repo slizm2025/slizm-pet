@@ -62,6 +62,7 @@ window.present=(skin,state)=>{
   sync();
   still.hidden=false;
   still.src=`${skin}-${mode==='sleep'?'sleep':'idle'}.png`;
+  if(still.complete&&still.naturalWidth)staticMask();
   scheduleSleep();
   if(mode!=='active')return;
   const canvas=document.createElement('canvas');

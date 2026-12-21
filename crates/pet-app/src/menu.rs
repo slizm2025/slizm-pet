@@ -147,6 +147,9 @@ pub fn refresh(app: &AppHandle) -> Result<()> {
     if let Some(tray) = app.tray_by_id("main") {
         tray.set_menu(Some(next.clone()))?;
     }
+    if let Some(m) = app.get_webview_window("menu") {
+        let _ = m.eval("window.refreshMenu?.()");
+    }
     *app.state::<Active>().lock().unwrap() = next;
     Ok(())
 }

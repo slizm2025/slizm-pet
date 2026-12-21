@@ -1,4 +1,4 @@
-import {createElement, Terminal, CodeXml, Triangle, Command, PlayCircle, Clock,
+import {createElement, Terminal, CodeXml, Triangle, Command, PlayCircle, Clock, Layers, X,
   LockKeyhole, MessageCircle, CircleCheck, CircleAlert, Pause, Sparkles, Hand, BookOpen,
   Search, Palette, Send, ListChecks, Moon, Coffee, ExternalLink, SquareTerminal} from 'lucide';
 
@@ -105,6 +105,13 @@ window.refresh=async()=>{
   if(!tasks&&!items.length&&preview)items.push({agent:'预览',phase:preview});
   if(tasks){
     document.querySelector('#total').textContent=`${items.length} 个会话`;
+    const att=document.querySelector('#attention');
+    if(att){
+      const waiting=items.filter(i=>i.phase==='waiting'||i.phase==='reply').length;
+      att.hidden=!items.length;
+      att.classList.toggle('calm',waiting===0);
+      att.textContent=waiting>0?`${waiting} 个待处理`:'无需操作';
+    }
     document.querySelector('#empty').hidden=!!items.length;
     list.hidden=!items.length;
   }
@@ -114,6 +121,16 @@ window.refresh=async()=>{
   drawShell();
   if(active)rows.find(r=>r.task.agent===active.agent&&r.task.id===active.id)?.focus({preventScroll:true});
 };
-if(tasks)setInterval(tick,1000);
+if(tasks){
+  document.querySelector('#head-icon')?.append(icon(Layers));
+  const closeBtn=document.querySelector('#win-close');
+  if(closeBtn){
+    closeBtn.append(icon(X));
+    const close=()=>invoke('close_tasks').catch(()=>{});
+    closeBtn.onclick=close;
+    closeBtn.onkeydown=e=>{if(e.key==='Enter'||e.key===' ')close()};
+  }
+  setInterval(tick,1000);
+}
 else addEventListener('resize',drawShell);
 window.refresh();

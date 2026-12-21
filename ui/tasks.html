@@ -8,9 +8,25 @@
   <script defer src="panels.js"></script>
 </head>
 <body class="tasks">
-  <header><h1>任务面板</h1><span id="total"></span></header>
-  <main aria-label="会话"></main>
-  <section id="empty" hidden><img src="fortune-idle.png" alt=""><strong>暂无活动任务</strong></section>
-  <footer role="status"></footer>
+  <div class="panel-shell">
+    <header data-tauri-drag-region>
+      <div class="head-left" data-tauri-drag-region>
+        <span class="head-icon" id="head-icon" aria-hidden="true"></span>
+        <h1>任务面板</h1>
+        <span id="total"></span>
+      </div>
+      <div class="head-right">
+        <span id="attention" hidden></span>
+        <span class="win-close" id="win-close" role="button" tabindex="0" aria-label="关闭面板" title="关闭"></span>
+      </div>
+    </header>
+    <main aria-label="会话"></main>
+    <section id="empty" hidden>
+      <div class="empty-art"><img src="fortune-idle.png" alt=""></div>
+      <strong>当前没有活动会话</strong>
+      <span class="empty-hint">在 Antigravity 或 Codex 发起任务后会实时显示在这里</span>
+    </section>
+    <footer role="status"></footer>
+  </div>
 </body>
 </html>

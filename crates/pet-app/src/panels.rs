@@ -1,22 +1,19 @@
 use super::*;
 use pet_core::sessions::Task;
+#[cfg(windows)]
+use std::sync::atomic::{AtomicBool, Ordering};
 
 static TAIL: Mutex<Option<(f64, bool)>> = Mutex::new(None);
+#[cfg(windows)]
+static TASKS_OPENING: AtomicBool = AtomicBool::new(false);
+#[cfg(windows)]
+static MENU_OPENING: AtomicBool = AtomicBool::new(false);
+#[cfg(windows)]
+static MENU_SHOWN_AT: Mutex<Option<Instant>> = Mutex::new(None);
+#[cfg(windows)]
+static BUBBLE_OPENING: AtomicBool = AtomicBool::new(false);
 
-pub fn tasks(app: &AppHandle) -> Result<()> {
-    if let Some(w) = app.get_webview_window("tasks") {
-        w.unminimize()?;
-        w.show()?;
-        w.set_focus()?;
-        return Ok(());
-    }
-    let w = WebviewWindowBuilder::new(app, "tasks", WebviewUrl::App("tasks.html".into()))
-        .title("SlizmPet · 任务面板")
-        .inner_size(410., 390.)
-        .min_inner_size(340., 230.)
-        .disable_drag_drop_handler()
-        .visible(false)
-        .build()?;
+fn place_tasks(app: &AppHandle, w: &WebviewWindow) -> Result<()> {
     if let Some(pet) = app.get_webview_window("pet") {
         let frame = Rect::window(&pet)?;
         let (area, scale) = work_area(&pet, frame.center())?;
@@ -26,17 +23,65 @@ pub fn tasks(app: &AppHandle) -> Result<()> {
             } else {
                 frame.x + frame.width + 12. * scale
             },
-            y: frame.center().y - 195. * scale,
-            width: 410. * scale,
-            height: 420. * scale,
+            y: frame.center().y - 204. * scale,
+            width: 416. * scale,
+            height: 408. * scale,
         });
-        move_to(&w, Point::new(panel.x, panel.y))?;
+        move_to(w, Point::new(panel.x, panel.y))?;
     } else {
         w.center()?;
     }
     w.show()?;
     w.set_focus()?;
     Ok(())
+}
+
+pub fn tasks(app: &AppHandle) -> Result<()> {
+    if let Some(w) = app.get_webview_window("tasks") {
+        w.unminimize()?;
+        w.show()?;
+        w.set_focus()?;
+        return Ok(());
+    }
+    #[cfg(windows)]
+    {
+        if TASKS_OPENING.swap(true, Ordering::SeqCst) {
+            return Ok(());
+        }
+        let handle = app.clone();
+        // On Windows, WebviewWindowBuilder::build() must not run on the main thread (wry#583).
+        thread::spawn(move || {
+            let built = WebviewWindowBuilder::new(&handle, "tasks", WebviewUrl::App("tasks.html".into()))
+                .title("SlizmPet · 任务面板")
+                .inner_size(416., 408.)
+                .min_inner_size(340., 230.)
+                .decorations(false)
+                .transparent(true)
+                .shadow(false)
+                .disable_drag_drop_handler()
+                .visible(false)
+                .build();
+            TASKS_OPENING.store(false, Ordering::SeqCst);
+            if let Ok(w) = built {
+                let h = handle.clone();
+                let _ = handle.run_on_main_thread(move || {
+                    let _ = place_tasks(&h, &w);
+                });
+            }
+        });
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        let w = WebviewWindowBuilder::new(app, "tasks", WebviewUrl::App("tasks.html".into()))
+            .title("SlizmPet · 任务面板")
+            .inner_size(410., 390.)
+            .min_inner_size(340., 230.)
+            .disable_drag_drop_handler()
+            .visible(false)
+            .build()?;
+        place_tasks(app, &w)
+    }
 }
 
 pub fn follow(w: &WebviewWindow, frame: Rect, count: usize, resize: bool) -> Result<()> {
@@ -74,10 +119,56 @@ pub fn sync(app: &AppHandle) -> Result<()> {
         }
         return Ok(());
     };
-    let new = bubble.is_none();
-    let b = match bubble {
-        Some(b) => b,
-        None => WebviewWindowBuilder::new(app, "bubble", WebviewUrl::App("bubble.html".into()))
+    if let Some(b) = bubble {
+        follow(&pet, Rect::window(&pet)?, count, true)?;
+        platform::ignore(&b, false)?;
+        b.eval("document.body.classList.remove('leaving');window.refresh?.()")?;
+        return Ok(());
+    }
+    #[cfg(windows)]
+    {
+        if BUBBLE_OPENING.swap(true, Ordering::SeqCst) {
+            return Ok(());
+        }
+        let handle = app.clone();
+        thread::spawn(move || {
+            let built = WebviewWindowBuilder::new(&handle, "bubble", WebviewUrl::App("bubble.html".into()))
+                .inner_size(248., 28. + 34. * count as f64)
+                .title("SlizmPet · 活动")
+                .transparent(true)
+                .decorations(false)
+                .shadow(false)
+                .resizable(false)
+                .skip_taskbar(true)
+                .always_on_top(true)
+                .visible(false)
+                .focused(false)
+                .focusable(false)
+                .accept_first_mouse(true)
+                .disable_drag_drop_handler()
+                .build();
+            BUBBLE_OPENING.store(false, Ordering::SeqCst);
+            if let Ok(b) = built {
+                let h = handle.clone();
+                let _ = handle.run_on_main_thread(move || {
+                    let count = h.state::<State>().lock().unwrap().bubble_count();
+                    if let Some(pet) = h.get_webview_window("pet").filter(|_| count > 0) {
+                        if let Ok(frame) = Rect::window(&pet) {
+                            let _ = follow(&pet, frame, count, true);
+                        }
+                        let _ = platform::show(&b);
+                        let _ = b.eval("window.refresh?.()");
+                    } else {
+                        let _ = platform::destroy(&b);
+                    }
+                });
+            }
+        });
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        let b = WebviewWindowBuilder::new(app, "bubble", WebviewUrl::App("bubble.html".into()))
             .inner_size(248., 28. + 34. * count as f64)
             .title("SlizmPet · 活动")
             .transparent(true)
@@ -91,16 +182,10 @@ pub fn sync(app: &AppHandle) -> Result<()> {
             .focusable(false)
             .accept_first_mouse(true)
             .disable_drag_drop_handler()
-            .build()?,
-    };
-    follow(&pet, Rect::window(&pet)?, count, true)?;
-    if new {
-        platform::show(&b)?;
-    } else {
-        platform::ignore(&b, false)?;
-        b.eval("document.body.classList.remove('leaving');window.refresh?.()")?;
+            .build()?;
+        follow(&pet, Rect::window(&pet)?, count, true)?;
+        platform::show(&b)
     }
-    Ok(())
 }
 
 #[tauri::command]
@@ -172,5 +257,140 @@ pub async fn select(window: WebviewWindow, agent: String, id: String) -> ResultS
         .map_err(|e| e.to_string())?;
     rx.recv_timeout(Duration::from_secs(5))
         .map_err(|e| e.to_string())?
+}
+
+#[cfg(windows)]
+fn place_and_show_menu(app: &AppHandle, w: &WebviewWindow) -> Result<()> {
+    const W: f64 = 316.;
+    const H: f64 = 576.;
+    if let Some(pet) = app.get_webview_window("pet") {
+        let frame = Rect::window(&pet)?;
+        let (area, scale) = work_area(&pet, frame.center())?;
+        let width = W * scale;
+        let height = H * scale;
+        let x = if frame.x - area.x > width + 8. * scale {
+            frame.x - width - 6. * scale
+        } else {
+            frame.x + frame.width + 6. * scale
+        };
+        let rect = area.clamp(Rect {
+            x,
+            y: frame.y + frame.height - height,
+            width,
+            height,
+        });
+        rect.place(w, scale)?;
+    } else if let Ok(Some(m)) = w.primary_monitor() {
+        let scale = m.scale_factor();
+        let area = m.work_area();
+        let width = (W * scale).round() as i32;
+        let height = (H * scale).round() as i32;
+        let x = area.position.x + area.size.width as i32 - width - (8. * scale).round() as i32;
+        let y = area.position.y + area.size.height as i32 - height - (8. * scale).round() as i32;
+        platform::place(w, x.max(area.position.x), y.max(area.position.y), width, height)?;
+    }
+    *MENU_SHOWN_AT.lock().unwrap() = Some(Instant::now());
+    let _ = w.eval("window.refreshMenu?.()");
+    w.show()?;
+    let _ = w.set_focus();
+    Ok(())
+}
+
+#[cfg(windows)]
+pub fn menu(app: &AppHandle) -> Result<()> {
+    if let Some(existing) = app.get_webview_window("menu") {
+        if existing.is_visible().unwrap_or(false) {
+            let _ = existing.hide();
+            return Ok(());
+        }
+        return place_and_show_menu(app, &existing);
+    }
+    if MENU_OPENING.swap(true, Ordering::SeqCst) {
+        return Ok(());
+    }
+    let handle = app.clone();
+    // Build off the main thread to avoid WebView2 COM re-entrancy deadlock (wry#583).
+    thread::spawn(move || {
+        let built = WebviewWindowBuilder::new(&handle, "menu", WebviewUrl::App("menu.html".into()))
+            .title("SlizmPet · 控制中心")
+            .inner_size(316., 576.)
+            .transparent(true)
+            .decorations(false)
+            .shadow(false)
+            .resizable(false)
+            .skip_taskbar(true)
+            .always_on_top(true)
+            .visible(false)
+            .disable_drag_drop_handler()
+            .build();
+        MENU_OPENING.store(false, Ordering::SeqCst);
+        if let Ok(w) = built {
+            let h_focus = handle.clone();
+            w.on_window_event(move |event| {
+                if matches!(event, tauri::WindowEvent::Focused(false)) {
+                    let recent = MENU_SHOWN_AT
+                        .lock()
+                        .unwrap()
+                        .is_some_and(|t| t.elapsed() < Duration::from_millis(300));
+                    if !recent {
+                        if let Some(m) = h_focus.get_webview_window("menu") {
+                            let _ = m.hide();
+                        }
+                    }
+                }
+            });
+            let h = handle.clone();
+            let _ = handle.run_on_main_thread(move || {
+                let _ = place_and_show_menu(&h, &w);
+            });
+        }
+    });
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn close_tasks(window: WebviewWindow) {
+    if window.label() == "tasks" {
+        let _ = window.close();
+    }
+}
+
+#[tauri::command]
+pub async fn menu_state(
+    state: tauri::State<'_, State>,
+) -> std::result::Result<serde_json::Value, String> {
+    let pet = state.lock().map_err(|e| e.to_string())?;
+    let mut icons = serde_json::Map::new();
+    for t in &pet.view.rows {
+        if !icons.contains_key(t.agent) {
+            icons.insert(
+                t.agent.into(),
+                serde_json::json!(platform::icon_url(t.agent)),
+            );
+        }
+    }
+    let tones: Vec<[&str; 2]> = crate::sound::TONES.iter().map(|t| [t.0, t.1]).collect();
+    Ok(serde_json::json!({
+        "settings": pet.settings,
+        "preview": pet.preview,
+        "hookMessage": pet.hook_message,
+        "rows": pet.view.rows,
+        "taskCount": pet.view.tasks.len(),
+        "icons": icons,
+        "tones": tones,
+        "volumes": crate::sound::VOLUMES,
+    }))
+}
+
+#[tauri::command]
+pub async fn menu_action(app: AppHandle, id: String) {
+    dispatch(&app, id);
+}
+
+#[tauri::command]
+pub async fn menu_close(app: AppHandle) {
+    if let Some(m) = app.get_webview_window("menu") {
+        let _ = m.hide();
+    }
 }
 type ResultString = std::result::Result<&'static str, String>;

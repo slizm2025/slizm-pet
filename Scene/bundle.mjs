@@ -71,8 +71,8 @@ await writeFile('build/pet.ico',Buffer.concat([ico,...images.map(i=>i.bytes)]));
 const options={bundle:true,minify:true,target:'safari17',legalComments:'inline'};
 const license=await readFile('node_modules/three/LICENSE','utf8');
 await writeFile(`${dist}/three-LICENSE.txt`,license);
-await build({...options,entryPoints:['ui/pet.js','ui/panels.js'],outdir:dist});
-for(const file of ['pet.html','pet.css','tasks.html','bubble.html','panels.css'])await copyFile(`ui/${file}`,`${dist}/${file}`);
+await build({...options,entryPoints:['ui/pet.js','ui/panels.js','ui/menu.js'],outdir:dist});
+for(const file of ['pet.html','pet.css','tasks.html','bubble.html','panels.css','menu.html','menu.css'])await copyFile(`ui/${file}`,`${dist}/${file}`);
 await copyFile('node_modules/lucide/LICENSE',`${dist}/lucide-LICENSE.txt`);
 for(const fortune of [false,true]){
 const model=await readFile(fortune?'Art/Fortune.glb':'Art/Story.glb');

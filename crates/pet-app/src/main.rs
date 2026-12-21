@@ -310,15 +310,25 @@ fn action(app: &AppHandle, id: &str) -> Result<()> {
         return Ok(());
     }
     if id == "menu" {
-        let menu = app.state::<menu::Active>().lock().unwrap().clone();
-        if let Some(w) = window {
-            w.popup_menu(&menu)?;
+        #[cfg(windows)]
+        {
+            return panels::menu(app);
         }
-        return Ok(());
+        #[cfg(not(windows))]
+        {
+            let menu = app.state::<menu::Active>().lock().unwrap().clone();
+            if let Some(w) = window {
+                w.popup_menu(&menu)?;
+            }
+            return Ok(());
+        }
     }
     if id == "hide" {
         #[cfg(target_os = "macos")]
         platform::rest::close();
+        if let Some(m) = app.get_webview_window("menu") {
+            let _ = m.hide();
+        }
         if let Some(b) = app.get_webview_window("bubble") {
             platform::destroy(&b)?;
         }
@@ -457,18 +467,51 @@ fn action(app: &AppHandle, id: &str) -> Result<()> {
     panels::sync(app)
 }
 
+#[cfg(windows)]
+static PET_OPENING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 fn resume(app: &AppHandle) -> Result<()> {
-    create(app)?;
-    let state = app.state::<State>();
-    let mut pet = state.lock().unwrap();
-    pet.hidden = false;
-    pet.sleeping = false;
-    pet.ignoring = true;
-    pet.inside = false;
-    pet.mask.fill(0);
-    #[cfg(target_os = "macos")]
-    platform::rest::close();
-    Ok(())
+    #[cfg(windows)]
+    {
+        use std::sync::atomic::Ordering;
+        if app.get_webview_window("pet").is_some() || PET_OPENING.swap(true, Ordering::SeqCst) {
+            return Ok(());
+        }
+        let handle = app.clone();
+        thread::spawn(move || {
+            let res = create(&handle);
+            PET_OPENING.store(false, Ordering::SeqCst);
+            if res.is_ok() {
+                let h = handle.clone();
+                let _ = handle.run_on_main_thread(move || {
+                    let state = h.state::<State>();
+                    let mut pet = state.lock().unwrap();
+                    pet.hidden = false;
+                    pet.sleeping = false;
+                    pet.ignoring = true;
+                    pet.inside = false;
+                    pet.mask.fill(0);
+                    drop(pet);
+                    let _ = panels::sync(&h);
+                });
+            }
+        });
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        create(app)?;
+        let state = app.state::<State>();
+        let mut pet = state.lock().unwrap();
+        pet.hidden = false;
+        pet.sleeping = false;
+        pet.ignoring = true;
+        pet.inside = false;
+        pet.mask.fill(0);
+        #[cfg(target_os = "macos")]
+        platform::rest::close();
+        Ok(())
+    }
 }
 
 fn dispatch(app: &AppHandle, id: String) {
@@ -712,7 +755,11 @@ fn main() {
             hit_mask,
             scene_status,
             panels::activities,
-            panels::select
+            panels::select,
+            panels::close_tasks,
+            panels::menu_state,
+            panels::menu_action,
+            panels::menu_close
         ])
         .setup(|app| {
             platform::setup(app)?;
@@ -727,11 +774,24 @@ fn main() {
                 }
                 menu::build(app.handle(), &pet)?
             };
-            TrayIconBuilder::with_id("main")
+            let tray = TrayIconBuilder::with_id("main")
                 .tooltip("SlizmPet Preview")
                 .menu(&menu)
-                .icon(menu::icon()?)
-                .build(app)?;
+                .icon(menu::icon()?);
+            #[cfg(windows)]
+            let tray = tray
+                .show_menu_on_left_click(false)
+                .on_tray_icon_event(|tray, event| {
+                    if let tauri::tray::TrayIconEvent::Click {
+                        button: tauri::tray::MouseButton::Left,
+                        button_state: tauri::tray::MouseButtonState::Up,
+                        ..
+                    } = event
+                    {
+                        dispatch(tray.app_handle(), "menu".into());
+                    }
+                });
+            tray.build(app)?;
             app.manage(Mutex::new(menu));
             app.on_menu_event(|app, event| dispatch(app, event.id().0.clone()));
             create(app.handle())?;
