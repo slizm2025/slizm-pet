@@ -208,7 +208,7 @@ pub fn load_icon(agent: &str) -> Option<image::DynamicImage> {
             data.fill(0);
             if DrawIconEx(dc, 0, 0, icon, 32, 32, 0, null_mut(), DI_NORMAL) != 0 {
                 GdiFlush();
-                for pixel in data.chunks_exact_mut(4) {
+                for pixel in data.as_chunks_mut::<4>().0 {
                     pixel.swap(0, 2);
                 }
                 img = image::RgbaImage::from_raw(32, 32, data.to_vec())
