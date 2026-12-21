@@ -348,7 +348,24 @@ fn action(app: &AppHandle, id: &str) -> Result<()> {
         "bubble" => pet.settings.bubble ^= true,
         "logs" => pet.settings.logs ^= true,
         "ag-logs" => pet.settings.ag_logs ^= true,
-        "sounds" => pet.settings.sounds ^= true,
+        "sounds" => {
+            pet.settings.sounds ^= true;
+            if !pet.settings.sounds {
+                sound::stop();
+            }
+        }
+        _ if id.starts_with("tone:") => {
+            if let Some(tone) = sound::TONES.iter().find(|t| t.0 == &id[5..]) {
+                pet.settings.tone = tone.0.into();
+            }
+        }
+        _ if id.starts_with("volume:") => {
+            if let Ok(level) = id[7..].parse::<u8>() {
+                if sound::VOLUMES.contains(&level) {
+                    pet.settings.volume = level;
+                }
+            }
+        }
         "reset" => pet.settings.position = None,
         _ if id.starts_with("phase:") => pet.preview = menu::phase(&id[6..]),
         _ if id.starts_with("size:") => {
@@ -357,6 +374,10 @@ fn action(app: &AppHandle, id: &str) -> Result<()> {
             }
         }
         _ => (),
+    }
+    let selecting_audio = id.starts_with("tone:") || id.starts_with("volume:");
+    if !pet.probing && id == "listen" {
+        sound::play(&pet.settings);
     }
     if let Some(w) = window.as_ref() {
         match id {
@@ -414,6 +435,7 @@ fn action(app: &AppHandle, id: &str) -> Result<()> {
     }
     let changed = pet.settings != before;
     let refresh = changed
+        || selecting_audio
         || prev != pet.preview
         || id.starts_with("phase:")
         || id.starts_with("size:")
@@ -646,7 +668,11 @@ fn monitor(app: AppHandle, dir: std::path::PathBuf) {
                 if app
                     .run_on_main_thread(move || {
                         if play {
-                            sound::play();
+                            let state = handle.state::<State>();
+                            let pet = state.lock().unwrap();
+                            if pet.settings.sounds {
+                                sound::play(&pet.settings);
+                            }
                         }
                         if let Err(e) = apply_view(&handle, view, incoming) {
                             eprintln!("Task update: {e}");

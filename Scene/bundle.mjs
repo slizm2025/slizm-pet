@@ -2,7 +2,6 @@ import { build } from 'esbuild';
 import { readFile, mkdir, writeFile, copyFile } from 'node:fs/promises';
 import { gzipSync } from 'node:zlib';
 import { PNG } from 'pngjs';
-import { chime } from './chime.mjs';
 
 // The 1536px atlas is exported at 2x. Average premultiplied colors to avoid dark fringes.
 function halfSize({width,height,data}) {
@@ -44,7 +43,6 @@ function desktopModel(glb) {
 
 const dist='build/tauri';
 await mkdir(dist,{recursive:true});
-await writeFile('build/Chime.wav', chime());
 // Keep the same artwork at every Windows shell scale and in both native trays.
 let icon=PNG.sync.read(await readFile('Art/FortuneIcon.png'));
 if(icon.width!==1024||icon.height!==1024)throw Error('Expected a 1024px Fortune icon');

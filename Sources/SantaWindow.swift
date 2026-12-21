@@ -46,7 +46,11 @@ final class SantaWindowController: NSObject, NSMenuDelegate {
     private var showsActivity: Bool
     private var soundsEnabled = UserDefaults.standard.object(forKey: "slizmpet.sounds") as? Bool ?? true
     private var notifications = SessionNotifications()
-    private lazy var chime = Bundle.main.url(forResource: "Chime", withExtension: "wav").flatMap { NSSound(contentsOf: $0, byReference: false) }
+    private static let tones = [("Piano", "轻柔钢琴"), ("Harp", "月光竖琴"), ("Marimba", "木琴双音"), ("Garden", "花园合奏")]
+    private static let volumes = [25, 50, 75, 100]
+    private var tone = SantaWindowController.tones.first { $0.0 == UserDefaults.standard.string(forKey: "slizmpet.tone") }?.0 ?? "Piano"
+    private var volume = SantaWindowController.volumes.first { $0 == UserDefaults.standard.integer(forKey: "slizmpet.volume") } ?? 50
+    private var chime: NSSound?
     private var activeSkin: PetSkin
 
     init(store: SantaStateStore) {
@@ -125,7 +129,7 @@ final class SantaWindowController: NSObject, NSMenuDelegate {
             self.canvas.display(snap, dual: self.store.simultaneousWork)
             self.tasks.update(self.store.sessions)
             if self.notifications.update(self.store.sessions, now: Date().timeIntervalSince1970), self.soundsEnabled {
-                self.chime?.play()
+                self.playTone()
             }
             if let dock = self.dock {
                 if self.store.isManualPreview || self.store.sessions.contains(where: { dock.sessions[$0.key] != $0.started }) {
@@ -451,6 +455,18 @@ final class SantaWindowController: NSObject, NSMenuDelegate {
         add("减少动态效果", "figure.stand", #selector(handleQuiet), to: settings, checked: canvas.quiet)
         settings.addItem(.sectionHeader(title: "任务与监听"))
         add("声音通知", "speaker.wave.1", #selector(handleSounds), to: settings, checked: soundsEnabled)
+        let audio = NSMenu(title: "音效与音量")
+        add(audio.title, "waveform", nil, to: settings).submenu = audio
+        audio.addItem(.sectionHeader(title: "提示音"))
+        for (key, title) in Self.tones {
+            add(title, nil, #selector(selectTone), to: audio, value: key, checked: key == tone)
+        }
+        audio.addItem(.sectionHeader(title: "音量"))
+        for level in Self.volumes {
+            add("\(level)%", nil, #selector(selectVolume), to: audio, value: level, checked: level == volume)
+        }
+        audio.addItem(.separator())
+        add("试听", "play.circle", #selector(playTone), to: audio)
         add("任务期间显示气泡", "bubble.left", #selector(handleToggleBubble), to: settings, checked: showsActivity)
         let logs = add("Codex 本地日志兜底", "doc.text", #selector(handleLogs), to: settings, checked: store.logsEnabled)
         logs.toolTip = "Hook 中断时，从近期 Codex 会话日志补充状态，不保存对话内容。"
@@ -475,6 +491,26 @@ final class SantaWindowController: NSObject, NSMenuDelegate {
 
     @objc private func showTasks() {
         tasks.show(near: panel.frame, screen: panel.screen, tasks: store.sessions)
+    }
+
+    @objc private func playTone() {
+        guard let url = Bundle.main.url(forResource: tone, withExtension: "wav") else { return }
+        chime?.stop()
+        chime = NSSound(contentsOf: url, byReference: false)
+        chime?.volume = Float(volume) / 100
+        chime?.play()
+    }
+
+    @objc private func selectTone(_ item: NSMenuItem) {
+        guard let key = item.representedObject as? String else { return }
+        tone = key
+        UserDefaults.standard.set(tone, forKey: "slizmpet.tone")
+    }
+
+    @objc private func selectVolume(_ item: NSMenuItem) {
+        guard let level = item.representedObject as? Int else { return }
+        volume = level
+        UserDefaults.standard.set(volume, forKey: "slizmpet.volume")
     }
 
     @objc private func handleSounds() {

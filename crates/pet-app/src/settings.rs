@@ -15,6 +15,8 @@ pub struct Settings {
     pub logs: bool,
     pub ag_logs: bool,
     pub sounds: bool,
+    pub tone: String,
+    pub volume: u8,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -29,6 +31,8 @@ impl Default for Settings {
             logs: true,
             ag_logs: true,
             sounds: true,
+            tone: crate::sound::TONES[0].0.into(),
+            volume: 50,
         }
     }
 }
@@ -42,6 +46,12 @@ impl Settings {
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
             .unwrap_or_default();
         s.size = s.size.clamp(80, 150);
+        if !crate::sound::TONES.iter().any(|tone| tone.0 == s.tone) {
+            s.tone = Self::default().tone;
+        }
+        if !crate::sound::VOLUMES.contains(&s.volume) {
+            s.volume = Self::default().volume;
+        }
         s
     }
     pub fn save(&self, app: &AppHandle) -> crate::Result<()> {

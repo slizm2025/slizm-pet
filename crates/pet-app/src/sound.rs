@@ -1,12 +1,44 @@
 use pet_core::sessions::View;
 
-const CHIME: &[u8] = include_bytes!("../../../build/Chime.wav");
+pub const TONES: &[(&str, &str, &[u8])] = &[
+    (
+        "Piano",
+        "轻柔钢琴",
+        include_bytes!("../../../Art/Sounds/Piano.wav"),
+    ),
+    (
+        "Harp",
+        "月光竖琴",
+        include_bytes!("../../../Art/Sounds/Harp.wav"),
+    ),
+    (
+        "Marimba",
+        "木琴双音",
+        include_bytes!("../../../Art/Sounds/Marimba.wav"),
+    ),
+    (
+        "Garden",
+        "花园合奏",
+        include_bytes!("../../../Art/Sounds/Garden.wav"),
+    ),
+];
+pub const VOLUMES: [u8; 4] = [25, 50, 75, 100];
+
+pub fn play(settings: &crate::Settings) {
+    let bytes = TONES
+        .iter()
+        .find(|t| t.0 == settings.tone)
+        .unwrap_or(&TONES[0])
+        .2;
+    play_wav(bytes, settings.volume);
+}
 
 #[test]
 fn quiet_start_and_coalesced_alerts() {
     use pet_core::{sessions::Store, Event, Product};
     let settings: crate::Settings = serde_json::from_str(r#"{"logs":false}"#).unwrap();
     assert!(settings.sounds && settings.ag_logs && !settings.logs);
+    assert_eq!((settings.tone.as_str(), settings.volume), ("Piano", 50));
     let mut sound = Notifications::new(10.);
     let mut store = Store::default();
     let mut previous = View::default();
@@ -72,27 +104,88 @@ impl Notifications {
 }
 
 #[cfg(target_os = "macos")]
-pub fn play() {
-    use objc2::{rc::Retained, AnyThread};
-    use objc2_app_kit::NSSound;
-    use objc2_foundation::NSData;
-    thread_local! {
-        static SOUND: Option<Retained<NSSound>> = NSSound::initWithData(NSSound::alloc(), &NSData::with_bytes(CHIME));
-    }
-    SOUND.with(|sound| {
-        if let Some(sound) = sound {
-            sound.play();
+thread_local! {
+    static CURRENT: std::cell::RefCell<Option<objc2::rc::Retained<objc2_app_kit::NSSound>>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(target_os = "macos")]
+pub fn stop() {
+    CURRENT.with(|slot| {
+        if let Some(sound) = slot.take() {
+            sound.stop();
         }
     });
 }
 
+#[cfg(target_os = "macos")]
+fn play_wav(bytes: &[u8], volume: u8) {
+    use objc2::AnyThread;
+    use objc2_app_kit::NSSound;
+    use objc2_foundation::NSData;
+    stop();
+    if let Some(sound) = NSSound::initWithData(NSSound::alloc(), &NSData::with_bytes(bytes)) {
+        sound.setVolume(f32::from(volume) / 100.);
+        sound.play();
+        CURRENT.with(|slot| slot.replace(Some(sound)));
+    }
+}
+
 #[cfg(windows)]
-pub fn play() {
+pub fn stop() {
+    unsafe {
+        windows_sys::Win32::Media::Audio::PlaySoundW(std::ptr::null(), std::ptr::null_mut(), 0);
+    }
+}
+
+#[cfg(any(windows, test))]
+fn scaled_pcm(bytes: &[u8], volume: u8) -> Vec<u8> {
+    // Bundled WAVs use a 44-byte header and mono signed 16-bit PCM.
+    let mut wav = bytes.to_vec();
+    for sample in wav[44..].as_chunks_mut::<2>().0 {
+        let value = i32::from(i16::from_le_bytes(*sample)) * i32::from(volume) / 100;
+        *sample = (value as i16).to_le_bytes();
+    }
+    wav
+}
+
+#[test]
+fn quiet_presets() {
+    for (key, _, bytes) in TONES {
+        assert_eq!(&bytes[36..40], b"data");
+        assert_eq!(&bytes[22..28], &[1, 0, 192, 93, 0, 0]);
+        assert_eq!(&bytes[34..36], &[16, 0]);
+        assert_eq!(scaled_pcm(bytes, 100), *bytes);
+        let soft = scaled_pcm(bytes, 50);
+        assert_eq!(soft[..44], bytes[..44]);
+        let samples = soft[44..].as_chunks::<2>().0;
+        assert_eq!(samples[0], [0, 0]);
+        assert_eq!(samples.last(), Some(&[0, 0]));
+        let peak = samples
+            .iter()
+            .map(|b| i16::from_le_bytes(*b).unsigned_abs())
+            .max()
+            .unwrap();
+        assert!((1600..=2200).contains(&peak), "{key}: {peak}");
+        assert!((28800..=40800).contains(&samples.len()));
+        // A recognisable second note, not a short click padded with silence.
+        for block in samples[..21600].chunks_exact(2400) {
+            let power = block
+                .iter()
+                .map(|b| f64::from(i16::from_le_bytes(*b)).powi(2))
+                .sum::<f64>();
+            assert!((power / 2400.).sqrt() > 200., "{key} fades too early");
+        }
+    }
+}
+
+#[cfg(windows)]
+fn play_wav(bytes: &'static [u8], volume: u8) {
     use windows_sys::Win32::Media::Audio::{PlaySoundW, SND_MEMORY, SND_NODEFAULT, SND_SYNC};
     // Blocking playback stays off the UI thread. Never fall back to a Windows alert.
-    std::thread::spawn(|| unsafe {
+    std::thread::spawn(move || unsafe {
+        let wav = scaled_pcm(bytes, volume);
         PlaySoundW(
-            CHIME.as_ptr().cast(),
+            wav.as_ptr().cast(),
             std::ptr::null_mut(),
             SND_MEMORY | SND_NODEFAULT | SND_SYNC,
         );

@@ -101,7 +101,20 @@ pub fn build(app: &AppHandle, pet: &Pet) -> Result<Menu<tauri::Wry>> {
     ] {
         settings = settings.item(&check(id, title, on)?);
     }
+    let mut audio = SubmenuBuilder::new(app, "音效与音量");
+    for &(key, label, _) in crate::sound::TONES {
+        audio = audio.item(&check(&format!("tone:{key}"), label, s.tone == key)?);
+    }
+    audio = audio.separator();
+    for level in crate::sound::VOLUMES {
+        audio = audio.item(&check(
+            &format!("volume:{level}"),
+            &format!("{level}%"),
+            s.volume == level,
+        )?);
+    }
     settings = settings
+        .item(&audio.separator().text("listen", "试听").build()?)
         .text("ag-install", "安装或更新 Antigravity Hook")
         .text("ag-remove", "卸载 Antigravity Hook");
     if let Some(message) = &pet.hook_message {
