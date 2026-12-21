@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import {PNG} from 'pngjs';
 import {mkdir} from 'node:fs/promises';
 import {fileURLToPath} from 'node:url';
-const browser=await chromium.launch({channel:'chrome',args:['--enable-unsafe-swiftshader']});
+const args=['--enable-unsafe-swiftshader',...(process.platform==='win32'?['--use-gl=angle','--use-angle=swiftshader']:[])];
+const browser=await chromium.launch({channel:'chrome',args});
 const path='build/checks';await mkdir(path,{recursive:true});
 function inspect(raw){
   const {width,height,data}=PNG.sync.read(raw);
