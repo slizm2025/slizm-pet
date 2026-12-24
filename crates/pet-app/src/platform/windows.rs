@@ -22,7 +22,7 @@ pub fn setup(_: &mut App) -> Result<()> {
     {
         return Ok(());
     }
-    let name: Vec<u16> = "Local\\SlizmPetPreview.SingleInstance\0"
+    let name: Vec<u16> = "Local\\SlizmPet.SingleInstance\0"
         .encode_utf16()
         .collect();
     unsafe {

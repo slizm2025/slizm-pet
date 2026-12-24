@@ -104,7 +104,7 @@ async function start(){
   const camera=new T.OrthographicCamera(-2,2,2,-2,.1,40);
   camera.position.set(0,3.32,12);camera.lookAt(0,1.78,0);
   function resize(){
-    const w=innerWidth||188,h=innerHeight||188, scale=2.21/min(w,h);
+    const w=innerWidth||188,h=innerHeight||188, scale=2.32/min(w,h);
     Object.assign(camera,{left:-w*scale,right:w*scale,top:h*scale,bottom:-h*scale});
     camera.updateProjectionMatrix();renderer.setPixelRatio(min(devicePixelRatio,2));renderer.setSize(w,h,false);
   }

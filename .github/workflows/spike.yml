@@ -1,4 +1,4 @@
-name: SlizmPet Preview
+name: SlizmPet
 on: [push, pull_request, workflow_dispatch]
 permissions:
   contents: read
@@ -37,15 +37,15 @@ jobs:
       - if: runner.os == 'macOS'
         run: |
           npx --no-install tauri build --ci --bundles app,dmg -- --locked
-          codesign --verify --strict --deep "target/release/bundle/macos/SlizmPet Preview.app"
+          codesign --verify --strict --deep "target/release/bundle/macos/SlizmPet.app"
           hdiutil verify target/release/bundle/dmg/*.dmg
       - if: runner.os == 'Windows'
         run: npx --no-install tauri build --ci --bundles msi,nsis -- --locked
       - if: runner.os != 'Linux'
-        run: node Scripts/package-preview.mjs
+        run: node Scripts/package.mjs
       - if: runner.os != 'Linux'
         uses: actions/upload-artifact@v4
         with:
-          name: SlizmPet-Preview-${{ runner.os }}-${{ runner.arch }}
+          name: SlizmPet-${{ runner.os }}-${{ runner.arch }}
           if-no-files-found: error
-          path: build/SlizmPet-Preview/
+          path: build/SlizmPet/

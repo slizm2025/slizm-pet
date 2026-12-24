@@ -4,12 +4,12 @@ import {join} from 'node:path';
 // Stage files only. Never write to a client's actual configuration.
 const win=process.platform==='win32';
 if(!win&&process.platform!=='darwin')throw Error('Package on macOS or Windows');
-const dir='build/SlizmPet-Preview';
+const dir='build/SlizmPet';
 const hookDir=join(dir,'hooks');
 const ext=win?'.exe':'';
 const writeJSON=(file,data)=>writeFile(file,JSON.stringify(data,null,2)+'\n');
 await mkdir(hookDir,{recursive:true});
-if ((await readdir(hookDir)).includes('santa-pet')) throw Error('Move the old build/SlizmPet-Preview/hooks/santa-pet staging folder before packaging');
+if ((await readdir(hookDir)).includes('santa-pet')) throw Error('Move the old build/SlizmPet/hooks/santa-pet staging folder before packaging');
 const bundle=process.env.CARGO_TARGET_DIR||'target';
 for(const [type,extension] of win?[['msi','.msi'],['nsis','.exe']]:[['dmg','.dmg']]){
   const path=join(bundle,'release','bundle',type);

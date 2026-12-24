@@ -7,7 +7,7 @@
     "spike": "npm run preview",
     "preview": "npm run scene && cargo build --locked --profile hooks -p pet-hooks && cargo run --locked -p pet-app",
     "bundle": "npm run scene && cargo build --locked --profile hooks -p pet-hooks && tauri build --ci -- --locked",
-    "package:preview": "npm run bundle && node Scripts/package-preview.mjs",
+    "package": "npm run bundle && node Scripts/package.mjs",
     "test:hooks": "cargo build --locked -p pet-hooks --features isolated --target-dir build/isolated && node Tests/hooks.mjs --rust",
     "test": "node Tests/motion.mjs && node Tests/neck.mjs && node Tests/scene.mjs && node Tests/panels.mjs"
   },

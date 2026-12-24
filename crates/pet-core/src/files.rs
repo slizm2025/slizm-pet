@@ -66,7 +66,10 @@ pub fn atomic_write_mode(path: &Path, data: &[u8], _mode: u32) -> io::Result<()>
         NEXT.fetch_add(1, Ordering::Relaxed)
     ));
     let mut file = regular(&temp, OpenOptions::new().create_new(true).write(true))?;
+    #[cfg(unix)]
     let mut result = file.write_all(data);
+    #[cfg(not(unix))]
+    let result = file.write_all(data);
     #[cfg(unix)]
     if result.is_ok() && _mode != 0o600 {
         use std::os::unix::fs::PermissionsExt;

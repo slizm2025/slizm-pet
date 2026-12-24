@@ -802,7 +802,7 @@ fn main() {
             };
             let menu = menu::build(app.handle(), &snapshot)?;
             let tray = TrayIconBuilder::with_id("main")
-                .tooltip("SlizmPet Preview")
+                .tooltip("SlizmPet")
                 .menu(&menu)
                 .icon(menu::icon()?);
             #[cfg(windows)]

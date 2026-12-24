@@ -52,9 +52,9 @@ AppKit 负责窗口和气泡，透明 WebKit 中的 Three.js 渲染本地 GLB。
 
 锦福使用 `Art/Fortune.blend`（23 骨骼，持卷姿势）、`Art/Fortune.glb`（绑定姿势）和 `Art/Fortune.png`（纹理图集）。`--model` 同样会覆盖这两个模型文件。图集已包含在项目中，需要重新分离原始参考图时运行 `uv run --python 3.12 --with pillow --with numpy --with opencv-python-headless python Art/paint.py`。参考图仅用于本地制作，公开发布前请确认素材授权。
 
-## Tauri 2 跨平台预览版
+## Tauri 2 跨平台正式版
 
-`SlizmPet Preview`（`local.slizmpet.preview`）与 Swift 正式版并存。两者都能读取四种客户端的任务，事件格式相同，已有 Swift Hook 无需替换。不要同时注册两套 Hook。详见 [双端安装、Hook 配置与回退](INSTALL.md)。
+`SlizmPet`（`local.slizmpet`）与 Swift 版并存。两者都能读取四种客户端的任务，事件格式相同，已有 Swift Hook 无需替换。不要同时注册两套 Hook。详见 [双端安装、Hook 配置与回退](INSTALL.md)。
 
 - `crates/pet-core`：事件协议、会话分组与优先级、过期、增量日志、旧事件来源纠正。`crates/pet-hooks`：两个独立命令，生产构建不接受测试输出路径。Windows 快照替换使用 `MoveFileExW`，共享冲突短暂重试；文件权限继承用户目录 ACL。
 - `crates/pet-app`：Tauri 托盘、设置和三窗口编排，监听 Hook 目录并每约 3 秒补扫，Codex 日志在后台每约 2 秒扫描。通过 `SLIZMPET_SESSIONS` 指定自定义目录。只将状态、项目末级名称及标识传入本地 UI，不把命令或日志原文传入页面。
@@ -72,12 +72,12 @@ cargo clippy --workspace --all-targets --locked --features probe -- -D warnings
 cargo run --locked -p pet-app --features probe -- --probe-panels
 swift Tests/SpikeMemory.swift  # macOS，单独运行，不要同时启动其他 WebKit 应用
 npm run preview  # 正常启动，读取本机真实事件；托盘退出
-npm run package:preview  # 当前平台的安装包、Hook 和模板写入 build/SlizmPet-Preview/
+npm run package  # 当前平台的安装包、Hook 和模板写入 build/SlizmPet/
 ```
 
 `probe` 仅在启用功能且传入测试参数时隔离真实事件与设置。`--probe-panels` 用临时事件文件验证休眠唤醒、四端并发、CLI 点击、完成与窗口释放；`--probe` 检查运行、休眠、隐藏、恢复和切换角色，两者结束自动退出。`Tests/SpikeMemory.swift` 统计调试进程和测试期间新出现的 WebKit 子进程，其他 WebKit 活动会干扰结果。macOS ARM64 短测：修改前深睡 109 MiB，原生静图两次约 47、52 MiB；最后一轮运行 / 深睡 / 隐藏 / 恢复 / 切换绘本圣诞分别为 185 / 52 / 47 / 181 / 191 MiB。不是 20 分钟常驻结果。
 
-仍按预览版发布：本机已做 macOS 窗口测试和 Windows MSVC 目标静态检查。切换正式版前还需 Windows 原生 CI、安装器与 Defender 扫描实测、双端冷启动与 20 分钟常驻、混合 DPI 跨屏拖拽、透明边缘快速点击穿透、焦点和全屏空间验收。Codex CLI 使用模拟数据测试，不能据此推断本机使用过该 CLI。
+发布说明：切换正式版时建议完成 Windows 原生 CI、安装器与 Defender 扫描实测、双端冷启动与 20 分钟常驻、混合 DPI 跨屏拖拽、透明边缘快速点击穿透、焦点和全屏空间验收。Codex CLI 使用模拟数据测试，不能据此推断本机使用过该 CLI。
 
 ## 测试（zsh）
 

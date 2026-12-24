@@ -1,6 +1,6 @@
 {
-  "productName": "SlizmPet Preview",
-  "identifier": "local.slizmpet.preview",
+  "productName": "SlizmPet",
+  "identifier": "local.slizmpet",
   "build": { "frontendDist": "../../build/tauri" },
   "app": {
     "macOSPrivateApi": true,
