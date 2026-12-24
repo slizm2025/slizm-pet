@@ -54,6 +54,10 @@ pub fn replace(src: &Path, dst: &Path) -> io::Result<()> {
 }
 
 pub fn atomic_write(path: &Path, data: &[u8]) -> io::Result<()> {
+    atomic_write_mode(path, data, 0o600)
+}
+
+pub fn atomic_write_mode(path: &Path, data: &[u8], _mode: u32) -> io::Result<()> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("tmp");
     let temp = path.with_file_name(format!(
@@ -62,7 +66,12 @@ pub fn atomic_write(path: &Path, data: &[u8]) -> io::Result<()> {
         NEXT.fetch_add(1, Ordering::Relaxed)
     ));
     let mut file = regular(&temp, OpenOptions::new().create_new(true).write(true))?;
-    let result = file.write_all(data);
+    let mut result = file.write_all(data);
+    #[cfg(unix)]
+    if result.is_ok() && _mode != 0o600 {
+        use std::os::unix::fs::PermissionsExt;
+        result = file.set_permissions(fs::Permissions::from_mode(_mode));
+    }
     drop(file);
     let result = result.and_then(|_| replace(&temp, path));
     if result.is_err() {

@@ -107,7 +107,8 @@ struct BubbleTest {
         let sizes = idle.item(withTitle: "大小 · 80%")!.submenu!
         precondition(sizes.items.map(\.state) == [.on, .off, .off, .off])
         let settings = idle.item(withTitle: "桌宠设置")!.submenu!
-        precondition(settings.items.filter { $0.action != nil }.count == 5)
+        precondition(settings.items.filter { $0.action != nil && $0.submenu == nil }.count == 9)
+        precondition(settings.item(withTitle: "音效与音量")?.submenu != nil)
         perform("飘落花瓣", in: settings)
         precondition(!canvas.showSnow)
         perform("飘落花瓣", in: settings)
@@ -254,6 +255,13 @@ struct BubbleTest {
         try await emit(c,"idle","等待回复","PreToolUse")
         try await check("pet.status().state==='reply'")
         precondition(store.bubbleLines.first?.activity.symbol == "ellipsis.bubble")
+        for appearanceName: NSAppearance.Name in [.aqua, .darkAqua] {
+            bubble.appearance = NSAppearance(named: appearanceName)
+            let rep = bubble.bitmapImageRepForCachingDisplay(in: bubble.bounds)!
+            bubble.cacheDisplay(in: bubble.bounds, to: rep)
+            precondition(rep.pixelsWide > 0 && rep.pixelsHigh > 0)
+        }
+        bubble.appearance = nil
         print("PASS: permission and reply requests precede concurrent work; both bubble rows target the right app")
         try await emit(c,"thinking","思考中","UserPromptSubmit")
         try await check("pet.status().state==='greeting'")

@@ -2,7 +2,9 @@ import AppKit
 import SwiftUI
 
 private func attentionColor(_ scheme: ColorScheme) -> Color {
-    scheme == .dark ? Color(red: 1, green: 0.72, blue: 0.34) : Color(red: 0.67, green: 0.30, blue: 0.02)
+    scheme == .dark
+        ? Color(red: 1.0, green: 203.0 / 255.0, blue: 121.0 / 255.0)
+        : Color(red: 156.0 / 255.0, green: 81.0 / 255.0, blue: 5.0 / 255.0)
 }
 
 @MainActor
@@ -17,7 +19,7 @@ final class SantaTaskPanel: NSObject, NSWindowDelegate, ObservableObject {
     func show(near anchor: NSRect, screen: NSScreen?, tasks: [SessionActivity]) {
         update(tasks)
         if let window { window.orderFrontRegardless(); return }
-        let frame = screen?.visibleFrame ?? NSScreen.main!.visibleFrame
+        guard let frame = (screen ?? NSScreen.main ?? NSScreen.screens.first)?.visibleFrame else { return }
         let size = NSSize(width: 360, height: 304)
         let panel = NSPanel(contentRect: NSRect(origin: .zero, size: size),
                             styleMask: [.titled, .closable, .nonactivatingPanel, .resizable], backing: .buffered, defer: false)

@@ -47,10 +47,24 @@ func publish(_ event: SantaEvent, file: String) throws {
     var data = try JSONEncoder().encode(event)
     let snapshot = dir.appendingPathComponent(file)
     let journal = snapshot.appendingPathExtension("events")
-    // Only rotation needs a lock. Each process appends its record in one write.
+    // Serialize rotation, append and snapshot publication, matching crates/pet-hooks.
     let lock = open(journal.path + ".lock", O_CREAT | O_RDWR | O_NOFOLLOW, 0o600)
     defer { if lock >= 0 { close(lock) } }
-    if lock >= 0 && flock(lock, LOCK_EX | LOCK_NB) == 0,
+    var locked = false
+    if lock >= 0 {
+        for attempt in 0...60 {
+            if flock(lock, LOCK_EX | LOCK_NB) == 0 {
+                locked = true
+                break
+            }
+            if attempt < 60 && errno == EWOULDBLOCK {
+                usleep(2000)
+            } else {
+                break
+            }
+        }
+    }
+    if locked,
        let size = try? fm.attributesOfItem(atPath: journal.path)[.size] as? NSNumber,
        size.intValue >= 256 * 1024 {
         _ = rename(journal.path, journal.path + ".previous")
@@ -58,7 +72,19 @@ func publish(_ event: SantaEvent, file: String) throws {
     data.append(10)
     let fd = open(journal.path, O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW | O_NONBLOCK, 0o600)
     if fd >= 0 {
-        _ = data.withUnsafeBytes { write(fd, $0.baseAddress!, $0.count) }
+        var info = stat()
+        if fstat(fd, &info) == 0 && (info.st_mode & 0o077) != 0 {
+            _ = fchmod(fd, 0o600)
+        }
+        data.withUnsafeBytes { raw in
+            guard let base = raw.baseAddress else { return }
+            var written = 0
+            while written < raw.count {
+                let n = write(fd, base.advanced(by: written), raw.count - written)
+                if n > 0 { written += n }
+                else if errno != EINTR { break }
+            }
+        }
         close(fd)
     }
     // Foundation's .atomic can inherit 0644 from legacy snapshots. Rename a new private file instead.

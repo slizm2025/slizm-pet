@@ -19,39 +19,10 @@ func emitResponse(for event: String) {
     }
 }
 
-func mapToolToStateAndLabel(_ toolName: String) -> (String, String) {
-    let t = toolName.lowercased()
-    if t.contains("read") || t.contains("list") || t.contains("search") || t.contains("grep") || t.contains("find") {
-        if t.contains("search_web") { return ("reading", "联网查阅") }
-        if t.contains("marketplace") { return ("reading", "逛插件市场") }
-        if t.contains("list") { return ("reading", "翻看清单") }
-        return ("reading", "翻阅文件")
-    }
-    if t.contains("write") || t.contains("edit") || t.contains("patch") || t.contains("create") || t.contains("notebook") {
-        return ("coding", "打包代码礼物")
-    }
-    if t.contains("run_command") {
-        return ("running", "执行终端命令")
-    }
-    if t.contains("invoke_subagent") || t.contains("swarm") || t.contains("run_workflow") {
-        return ("running", "派发小精灵")
-    }
-    if t.contains("browser") {
-        return ("running", "浏览网页中")
-    }
-    if t.contains("mcp") {
-        return ("running", "调用外部工具")
-    }
-    if t.contains("ask_question") {
-        return ("idle", "等你回复哦")
-    }
-    if t.contains("image") {
-        return ("coding", "绘制插画中")
-    }
-    if t.contains("schedule") {
-        return ("coding", "安排定时任务")
-    }
-    return ("running", "忙碌施工中")
+func mapToolToStateAndLabel(_ toolName: String, args: [String: Any]? = nil) -> (String, String) {
+    let command = (args?["CommandLine"] as? String) ?? (args?["command"] as? String) ?? (args?["cmd"] as? String) ?? ""
+    let subagent = (args?["TypeName"] as? String) ?? (args?["type_name"] as? String) ?? ""
+    return SantaEvent.classifyAGTool(toolName, command: command, subagent: subagent)
 }
 
 let rawData = FileHandle.standardInput.readDataToEndOfFile()
@@ -62,11 +33,20 @@ var toolName = ""
 
 if let obj = (try? JSONSerialization.jsonObject(with: rawData)) as? [String: Any] {
     eventName = (obj["hookEventName"] as? String) ?? ""
+    var publishEvent = true
 
     switch eventName {
     case "SessionStart":
         state = "thinking"
         label = "新任务开始啦"
+
+    case "PermissionRequest":
+        state = "idle"
+        label = "等待授权"
+
+    case "Interrupt":
+        state = "idle"
+        label = "已中断"
 
     case "PreInvocation":
         let invNum = (obj["invocationNum"] as? Int) ?? 0
@@ -77,7 +57,7 @@ if let obj = (try? JSONSerialization.jsonObject(with: rawData)) as? [String: Any
         if let tc = obj["toolCall"] as? [String: Any],
            let name = tc["name"] as? String {
             toolName = name
-            let mapped = mapToolToStateAndLabel(name)
+            let mapped = mapToolToStateAndLabel(name, args: tc["args"] as? [String: Any])
             state = mapped.0
             label = mapped.1
         } else {
@@ -104,7 +84,7 @@ if let obj = (try? JSONSerialization.jsonObject(with: rawData)) as? [String: Any
 
     case "Stop":
         let reason = (obj["terminationReason"] as? String) ?? ""
-        let err = (obj["error"] as? String) ?? ""
+        let err = ((obj["error"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         if reason == "ERROR" || !err.isEmpty {
             state = "oops"
             label = "任务遇到错误啦"
@@ -117,16 +97,17 @@ if let obj = (try? JSONSerialization.jsonObject(with: rawData)) as? [String: Any
         }
 
     default:
-        state = "thinking"
-        label = "工作中..."
+        publishEvent = false
     }
 
-    let workspace = (obj["workspacePaths"] as? [String])?.first ?? obj["cwd"] as? String
-    let session = SantaEvent.identifier(obj["conversationId"] as? String)
-    let snapshot = SantaEvent(state: state, label: label, event: eventName, updatedAt: Date().timeIntervalSince1970,
-                              session: session, project: SantaEvent.projectName(workspace),
-                              client: hookClient(codex: false, session: session))
-    try? publish(snapshot, file: "state.json")
+    if publishEvent {
+        let workspace = (obj["workspacePaths"] as? [String])?.first ?? obj["cwd"] as? String
+        let session = SantaEvent.identifier(obj["conversationId"] as? String)
+        let snapshot = SantaEvent(state: state, label: label, event: eventName, updatedAt: Date().timeIntervalSince1970,
+                                  session: session, project: SantaEvent.projectName(workspace),
+                                  client: hookClient(codex: false, session: session))
+        try? publish(snapshot, file: "state.json")
+    }
 }
 
 emitResponse(for: eventName)

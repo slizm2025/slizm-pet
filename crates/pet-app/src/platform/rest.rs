@@ -5,10 +5,30 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{MainThreadMarker, NSData, NSRect};
 use std::cell::RefCell;
+use std::sync::OnceLock;
 use tauri::{AppHandle, Manager, WebviewWindow};
 use tauri_nspanel::ManagerExt;
 
 thread_local! {static PANEL:RefCell<Option<Retained<NSPanel>>>=const {RefCell::new(None)};}
+
+fn rest_mask(studio: bool, bytes: &[u8]) -> crate::Result<[u8; 512]> {
+    static FORTUNE_MASK: OnceLock<[u8; 512]> = OnceLock::new();
+    static STUDIO_MASK: OnceLock<[u8; 512]> = OnceLock::new();
+    let slot = if studio { &STUDIO_MASK } else { &FORTUNE_MASK };
+    if let Some(mask) = slot.get() {
+        return Ok(*mask);
+    }
+    let pixels = image::load_from_memory(bytes)?
+        .resize_exact(64, 64, image::imageops::FilterType::Triangle)
+        .into_rgba8();
+    let mut mask = [0; 512];
+    for (i, p) in pixels.pixels().enumerate() {
+        if p[3] >= 64 {
+            mask[i / 8] |= 1 << (i % 8);
+        }
+    }
+    Ok(*slot.get_or_init(|| mask))
+}
 
 define_class!(
     #[unsafe(super(NSImageView))]
@@ -84,15 +104,7 @@ pub fn present(w: &WebviewWindow, studio: bool) -> crate::Result<[u8; 512]> {
     view.setImageScaling(NSImageScaling::ScaleProportionallyUpOrDown);
     view.setImage(Some(&image));
     panel.setContentView(Some(&view));
-    let pixels = image::load_from_memory(bytes)?
-        .resize_exact(64, 64, image::imageops::FilterType::Triangle)
-        .into_rgba8();
-    let mut mask = [0; 512];
-    for (i, p) in pixels.pixels().enumerate() {
-        if p[3] >= 64 {
-            mask[i / 8] |= 1 << (i % 8);
-        }
-    }
+    let mask = rest_mask(studio, bytes)?;
     panel.orderFrontRegardless();
     PANEL.with(|slot| slot.replace(Some(panel)));
     Ok(mask)

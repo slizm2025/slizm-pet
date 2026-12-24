@@ -4,6 +4,7 @@
   --text:#1d2028; --soft:#636874; --line:rgba(32,35,45,.09); --hover:rgba(32,35,45,.055); --press:rgba(32,35,45,.10);
   --accent:#22696d; --accent-soft:rgba(34,105,109,.10);
   --celebrate:#157052; --celebrate-soft:rgba(21,112,82,.10);
+  --bubble-highlight:rgba(234,154,28,.16); --bubble-highlight-hover:rgba(234,154,28,.24); --bubble-highlight-press:rgba(234,154,28,.31);
   --amber:#9c5105; --amber-soft:rgba(156,81,5,.075); --amber-pill:rgba(156,81,5,.12);
   --error:#b32e41; --error-soft:rgba(179,46,65,.10);
   --rim:rgba(32,35,45,.13); --specular:rgba(255,255,255,.85);
@@ -17,6 +18,7 @@
     --text:#f5f5f7; --soft:#aeb3bf; --line:rgba(246,246,247,.10); --hover:rgba(246,246,247,.065); --press:rgba(246,246,247,.115);
     --accent:#8fd6d5; --accent-soft:rgba(143,214,213,.14);
     --celebrate:#82e0b4; --celebrate-soft:rgba(130,224,180,.13);
+    --bubble-highlight:rgba(255,203,121,.13); --bubble-highlight-hover:rgba(255,203,121,.20); --bubble-highlight-press:rgba(255,203,121,.26);
     --amber:#ffcb79; --amber-soft:rgba(255,203,121,.085); --amber-pill:rgba(255,203,121,.15);
     --error:#ff9f9e; --error-soft:rgba(255,159,158,.14);
     --rim:rgba(246,246,247,.18); --specular:rgba(255,255,255,.11);
@@ -42,6 +44,9 @@ svg{width:15px;height:15px;flex:none;stroke-width:1.8}
 .status,.clock{display:flex;align-items:center;gap:5px;white-space:nowrap;flex:none}
 .status{color:var(--accent);font-size:12px;font-weight:500}
 .celebrate .status{color:var(--celebrate)}
+.bubble .waiting,.bubble .reply{background:var(--bubble-highlight);box-shadow:inset 0 1.5px 0 var(--surface),inset 0 -1.5px 0 var(--surface)}
+.bubble .waiting:hover:not(:disabled),.bubble .reply:hover:not(:disabled){background:var(--bubble-highlight-hover)}
+.bubble .waiting:active:not(:disabled),.bubble .reply:active:not(:disabled){background:var(--bubble-highlight-press)}
 .waiting .status,.reply .status{color:var(--amber);font-weight:600}
 .oops .status{color:var(--error)}
 .paused .status,.idle .status,.sleep .status{color:var(--soft)}
@@ -58,17 +63,17 @@ svg{width:15px;height:15px;flex:none;stroke-width:1.8}
 .bubble button{position:relative;padding:0 9px 0 4px;gap:5px;height:34px;border-radius:15px}
 .bubble button:active:not(:disabled){transform:scale(.985)}
 .bubble button+button::before{content:'';position:absolute;left:36px;right:10px;top:0;height:.5px;background:var(--line);pointer-events:none}
-.bubble button:hover+button::before,.bubble button:hover::before{opacity:0}
+.bubble button:hover+button::before,.bubble button:hover::before,.bubble .waiting+button::before,.bubble .waiting::before,.bubble .reply+button::before,.bubble .reply::before{opacity:0}
 .bubble .art{width:26px;height:26px;border-radius:7px}
 .bubble .art svg{width:17px;height:17px;stroke-width:1.9}
-.bubble .agent{display:flex;align-items:baseline;font-weight:600;flex:1;min-width:0;font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bubble .agent{display:flex;align-items:baseline;font-weight:600;flex:1;min-width:0;font-size:12.5px}
+.bubble .agent .name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
 .bubble .count{font-size:10.5px;font-weight:500;font-variant-numeric:tabular-nums;opacity:.72;flex:none;white-space:pre}
 .bubble .status{font-size:11.5px;gap:4px}
 .bubble .status svg{width:12.5px;height:12.5px;stroke-width:2}
 @keyframes appear{from{opacity:0;transform:translateY(4px) scale(.97)}}
 .quiet,.quiet button{transition:none}
 @media(prefers-reduced-motion:reduce){.bubble:not(.quiet){animation:none;transition:none}}
-
 /* macOS Floating Tasks Panel */
 .tasks{padding:8px;display:flex;background:transparent}
 .panel-shell{

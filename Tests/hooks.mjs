@@ -58,6 +58,65 @@ try {
   await run('ag',{hookEventName:'Stop',conversationId:'cli'},'{"decision":"stop"}',{SLIZMPET_CLIENT:'desktop'});
   assert.equal(snapshot('state').client,'desktop');
   console.log('PASS: desktop/CLI stores, explicit override, Codex client tags');
+
+  // Verify parity across both hooks for all key phase classifications.
+  for (const [tool, state, label] of [
+    ['create_image', 'coding', '绘制插画中'],
+    ['replace_file_content', 'coding', '打包代码礼物'],
+    ['view_file', 'reading', '翻阅文件'],
+    ['view_image', 'reading', '查阅资料'],
+    ['browse_marketplace', 'reading', '逛插件市场'],
+    ['web_search', 'reading', '联网查阅'],
+    ['post_message', 'running', '派发小精灵'],
+    ['create_schedule', 'coding', '安排定时任务'],
+    ['ask_question', 'idle', '等你回复哦'],
+  ]) {
+    await run('ag', {hookEventName: 'PreToolUse', conversationId: 'parity', toolCall: {name: tool}}, '{"decision":"allow"}');
+    const row = snapshot('state');
+    assert.equal(row.state, state, `ag ${tool} state`);
+    assert.equal(row.label, label, `ag ${tool} label`);
+  }
+  await run('ag', {hookEventName: 'PermissionRequest', conversationId: 'parity'}, '{}');
+  assert.equal(snapshot('state').state, 'idle');
+  assert.equal(snapshot('state').label, '等待授权');
+  await run('ag', {hookEventName: 'Stop', conversationId: 'parity', terminationReason: 'USER_CANCELED', error: '   '}, '{"decision":"stop"}');
+  assert.equal(snapshot('state').state, 'idle');
+  assert.equal(snapshot('state').label, '已暂停，喝口可可');
+  for (const [tool, state, label] of [
+    ['generate_image', 'coding', '绘制插画中'],
+    ['view_image', 'reading', '查阅资料'],
+    ['spawn_agent', 'running', '分派子任务'],
+    ['request_user_input', 'idle', '等待回复'],
+  ]) {
+    await run('codex', {hook_event_name: 'PreToolUse', session_id: 'parity', tool_name: tool}, '');
+    const row = snapshot('codex');
+    assert.equal(row.state, state, `codex ${tool} state`);
+    assert.equal(row.label, label, `codex ${tool} label`);
+  }
+  await run('codex', {hook_event_name: 'PermissionRequest', session_id: 'parity'}, '');
+  assert.equal(snapshot('codex').state, 'idle');
+  assert.equal(snapshot('codex').label, '等待授权');
+  await run('codex', {hook_event_name: 'Interrupt', session_id: 'parity'}, '');
+  assert.equal(snapshot('codex').state, 'idle');
+  assert.equal(snapshot('codex').label, '已中断');
+  console.log('PASS: 16-phase tool & lifecycle parity across Antigravity and Codex hooks');
+
+  // Ephemeral Codex Desktop internal background threads (e.g. Ambient Suggestions) must be ignored.
+  await run('codex', {hook_event_name: 'PreToolUse', session_id: 'real-chat', cwd: '/PRIVATE/Studio', transcript_path: '/PRIVATE/rollout.jsonl', tool_name: 'apply_patch'}, '', {SLIZMPET_CLIENT: 'desktop'});
+  assert.equal(snapshot('codex').session, 'real-chat');
+  for (const payload of [
+    {hook_event_name: 'UserPromptSubmit', session_id: 'ephemeral-null', cwd: '/PRIVATE/Studio', transcript_path: null},
+    {hook_event_name: 'UserPromptSubmit', session_id: 'ephemeral-root', cwd: '/'},
+    {hook_event_name: 'UserPromptSubmit', session_id: 'ephemeral-empty', cwd: ''},
+    {hook_event_name: 'UserPromptSubmit', session_id: 'ephemeral-ambient', cwd: '/Users/me/.codex/ambient-suggestions/abc'},
+  ]) {
+    await run('codex', payload, '', {SLIZMPET_CLIENT: 'desktop'});
+    assert.equal(snapshot('codex').session, 'real-chat', `should ignore ${payload.session_id}`);
+  }
+  // Codex CLI ephemeral sessions with a real workspace still report normally.
+  await run('codex', {hook_event_name: 'UserPromptSubmit', session_id: 'cli-ephemeral', cwd: '/PRIVATE/Studio', transcript_path: null}, '', {SLIZMPET_CLIENT: 'cli'});
+  assert.equal(snapshot('codex').session, 'cli-ephemeral');
+  console.log('PASS: filter Codex Desktop ephemeral background threads while preserving CLI');
   if(rust){
     const log=join(dir,'codex.json.events');
     writeFileSync(log,' '.repeat(256*1024));

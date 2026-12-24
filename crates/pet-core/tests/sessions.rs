@@ -323,3 +323,443 @@ fn monitor_double_rotation_and_oversized_complete_line() {
     let (v, incoming) = m.poll(Some(path), None, 15.);
     assert!(incoming && v.phase() == "celebrate");
 }
+
+#[test]
+fn real_world_tool_classifications() {
+    use pet_core::{ag_tool, codex_tool};
+    assert_eq!(ag_tool("update_focus"), ("thinking", "整理思路中..."));
+    assert_eq!(ag_tool("update_steps"), ("thinking", "翻看清单"));
+    assert_eq!(ag_tool("manage_task"), ("thinking", "翻看清单"));
+    assert_eq!(ag_tool("send_message"), ("running", "派发小精灵"));
+    assert_eq!(ag_tool("post_message"), ("running", "派发小精灵"));
+    assert_eq!(ag_tool("view_file"), ("reading", "翻阅文件"));
+    assert_eq!(ag_tool("ReadFile"), ("reading", "翻阅文件"));
+    assert_eq!(ag_tool("view_image"), ("reading", "查阅资料"));
+    assert_eq!(ag_tool("replace_file_content"), ("coding", "打包代码礼物"));
+    assert_eq!(ag_tool("create_image"), ("coding", "绘制插画中"));
+    assert_eq!(ag_tool("edit_image"), ("coding", "绘制插画中"));
+    assert_eq!(ag_tool("GenerateImage"), ("coding", "绘制插画中"));
+    assert_eq!(ag_tool("create_schedule"), ("coding", "安排定时任务"));
+    assert_eq!(ag_tool("browse_marketplace"), ("reading", "逛插件市场"));
+    assert_eq!(ag_tool("web_search"), ("reading", "联网查阅"));
+    assert_eq!(codex_tool("write_stdin", ""), ("running", "执行命令"));
+    assert_eq!(codex_tool("APPLY_PATCH", ""), ("coding", "编辑代码"));
+    assert_eq!(codex_tool("view_image", ""), ("reading", "查阅资料"));
+    assert_eq!(codex_tool("generate_image", ""), ("coding", "绘制插画中"));
+    assert_eq!(
+        codex_tool("exec_command", "apply_patch <<'EOF'"),
+        ("coding", "编辑代码")
+    );
+    assert_eq!(
+        codex_tool("exec_command", "sed -n '1,80p' src/main.rs"),
+        ("reading", "查阅文件")
+    );
+    assert_eq!(
+        codex_tool("exec_command", "sed -i '' 's/a/b/' src/main.rs"),
+        ("coding", "编辑代码")
+    );
+    assert_eq!(
+        codex_tool("exec_command", "git diff --stat"),
+        ("reading", "查阅文件")
+    );
+    assert_eq!(
+        codex_tool("exec_command", "git commit -m 'test'"),
+        ("running", "执行命令")
+    );
+    assert_eq!(
+        codex_tool("exec_command", "nl -ba README.md"),
+        ("reading", "查阅文件")
+    );
+}
+
+#[test]
+fn transient_holds_and_post_invocation_transition() {
+    let mut s = Store::default();
+    // 1. Antigravity SessionStart followed 8ms later by PreInvocation holds greeting for 1.7s.
+    assert!(s.accept(
+        Antigravity,
+        event("ag1", "SessionStart", "thinking", 10.0),
+        false,
+        10.0
+    ));
+    assert!(s.accept(
+        Antigravity,
+        event("ag1", "PreInvocation", "thinking", 10.008),
+        false,
+        10.01
+    ));
+    assert_eq!(s.view(10.5).phase(), "greeting");
+    assert_eq!(s.view(11.69).phase(), "greeting");
+    assert_eq!(s.view(11.7).phase(), "thinking");
+    assert_eq!(s.view(300.0).phase(), "thinking");
+    assert_eq!(s.view(371.0).phase(), "idle");
+
+    // 2. Active PreToolUse immediately supersedes greeting hold.
+    assert!(s.accept(
+        Antigravity,
+        event("ag2", "SessionStart", "thinking", 400.0),
+        false,
+        400.0
+    ));
+    assert!(s.accept(
+        Antigravity,
+        event("ag2", "PreInvocation", "thinking", 400.008),
+        false,
+        400.01
+    ));
+    assert_eq!(s.view(400.1).phase(), "greeting");
+    assert!(s.accept(
+        Antigravity,
+        event("ag2", "PreToolUse", "coding", 400.2),
+        false,
+        400.2
+    ));
+    assert_eq!(s.view(400.2).phase(), "coding");
+
+    // 3. Standalone PostInvocation transitions from checking to thinking after 3s (not stuck 360s).
+    assert!(s.accept(
+        Antigravity,
+        event("ag2", "PostInvocation", "thinking", 410.0),
+        false,
+        410.0
+    ));
+    assert_eq!(s.view(412.9).phase(), "checking");
+    assert_eq!(s.view(413.0).phase(), "thinking");
+
+    // 4. PostToolUse -> +10ms PostInvocation -> +10ms PreInvocation holds checking for 3s.
+    assert!(s.accept(
+        Antigravity,
+        event("ag2", "PostToolUse", "thinking", 420.0),
+        false,
+        420.0
+    ));
+    assert!(s.accept(
+        Antigravity,
+        event("ag2", "PostInvocation", "thinking", 420.01),
+        false,
+        420.01
+    ));
+    assert!(s.accept(
+        Antigravity,
+        event("ag2", "PreInvocation", "thinking", 420.02),
+        false,
+        420.02
+    ));
+    assert_eq!(s.view(421.5).phase(), "checking");
+    assert_eq!(s.view(422.99).phase(), "checking");
+    assert_eq!(s.view(423.0).phase(), "thinking");
+
+    // 5. PostToolUse(oops) -> +16ms PostInvocation -> +10ms PreInvocation holds oops (priority 4) for 3s.
+    assert!(s.accept(
+        Codex,
+        event("cx", "PreToolUse", "coding", 430.5),
+        false,
+        430.5
+    ));
+    assert!(s.accept(
+        Antigravity,
+        event("ag2", "PostToolUse", "oops", 430.0),
+        false,
+        430.5
+    ));
+    assert!(s.accept(
+        Antigravity,
+        event("ag2", "PostInvocation", "thinking", 430.016),
+        false,
+        430.5
+    ));
+    assert!(s.accept(
+        Antigravity,
+        event("ag2", "PreInvocation", "thinking", 430.026),
+        false,
+        430.5
+    ));
+    assert_eq!(s.view(431.5).phase(), "oops");
+    assert_eq!(s.view(432.99).phase(), "oops");
+    // Once oops hold expires at 433.0, ag2 drops to thinking (priority 3) and newer cx (coding) leads.
+    assert_eq!(s.view(433.0).phase(), "coding");
+    assert_eq!(
+        s.view(433.0)
+            .tasks
+            .iter()
+            .find(|t| t.id == "ag2")
+            .unwrap()
+            .phase,
+        "thinking"
+    );
+
+    // 6. Parallel tool batch: PostToolUse(oops) -> +70ms PostToolUse(ok) holds oops then settles to thinking.
+    assert!(s.accept(
+        Antigravity,
+        event("ag3", "PostToolUse", "oops", 450.0),
+        false,
+        450.0
+    ));
+    assert!(s.accept(
+        Antigravity,
+        event("ag3", "PostToolUse", "thinking", 450.07),
+        false,
+        450.1
+    ));
+    assert_eq!(s.view(452.9).phase(), "oops");
+    assert_eq!(
+        s.view(453.0)
+            .tasks
+            .iter()
+            .find(|t| t.id == "ag3")
+            .unwrap()
+            .phase,
+        "thinking"
+    );
+
+    // 7. Terminal Stop immediately supersedes any active hold.
+    assert!(s.accept(
+        Antigravity,
+        event("ag3", "PostToolUse", "oops", 460.0),
+        false,
+        460.0
+    ));
+    assert!(s.accept(
+        Antigravity,
+        event("ag3", "PostInvocation", "thinking", 460.01),
+        false,
+        460.02
+    ));
+    assert!(s.accept(
+        Antigravity,
+        event("ag3", "Stop", "celebrate", 460.03),
+        false,
+        460.03
+    ));
+    assert_eq!(
+        s.view(460.1)
+            .tasks
+            .iter()
+            .find(|t| t.id == "ag3")
+            .unwrap()
+            .phase,
+        "celebrate"
+    );
+}
+
+#[test]
+fn all_16_phases_reachability_and_transcript_typed_steps() {
+    let cases = [
+        ("idle", "idle", "", "", false),
+        ("greeting", "thinking", "SessionStart", "新任务开始啦", true),
+        ("thinking", "thinking", "PreInvocation", "认真思考中...", true),
+        ("reading", "reading", "PreToolUse", "翻阅文件", true),
+        ("searching", "reading", "PreToolUse", "联网查阅", true),
+        ("coding", "coding", "PreToolUse", "打包代码礼物", true),
+        ("drawing", "coding", "PreToolUse", "绘制插画中", true),
+        ("running", "running", "PreToolUse", "执行终端命令", true),
+        ("dispatch", "running", "PreToolUse", "派发小精灵", true),
+        ("checking", "thinking", "PostToolUse", "步骤完成，继续~", true),
+        ("waiting", "idle", "PermissionRequest", "等待授权", true),
+        ("reply", "idle", "PreToolUse", "等你回复哦", true),
+        ("paused", "idle", "Interrupt", "已中断", true),
+        ("oops", "oops", "PostToolUse", "咦，有点小状况", true),
+        ("celebrate", "celebrate", "Stop", "本轮结束", true),
+        ("sleep", "sleep", "", "", false),
+    ];
+    for (expected, state, ev, label, has_row) in cases {
+        let mut s = Store::default();
+        let mut e = event("p", ev, state, 100.);
+        e.label = label.into();
+        assert!(s.accept(Antigravity, e, false, 100.), "{expected}");
+        let v = s.view(100.5);
+        assert_eq!(v.phase(), expected);
+        assert_eq!(!v.rows.is_empty(), has_row, "bubble row for {expected}");
+    }
+
+    // Verify AG transcript typed tool steps (VIEW_FILE, CODE_ACTION, CANCELED) and greeting hold.
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let dir = root.join(format!("antigravity/brain/{ID}/.system_generated/logs"));
+    fs::create_dir_all(&dir).unwrap();
+    let mut file = fs::File::create(dir.join("transcript.jsonl")).unwrap();
+    let now = pet_core::now().floor();
+    let stamp = |at: f64| {
+        chrono::DateTime::from_timestamp(at as i64, 0)
+            .unwrap()
+            .to_rfc3339()
+    };
+    let mut m = Monitor::default();
+    writeln!(
+        file,
+        "{}",
+        json!({"type":"USER_INPUT","status":"DONE","created_at":stamp(now),"step_index":1})
+    )
+    .unwrap();
+    writeln!(
+        file,
+        "{}",
+        json!({"type":"PLANNER_RESPONSE","status":"RUNNING","created_at":stamp(now),"step_index":2})
+    )
+    .unwrap();
+    assert_eq!(
+        m.poll_sources(None, None, Some(root), now + 0.5).0.phase(),
+        "greeting"
+    );
+    assert_eq!(
+        m.poll_sources(None, None, Some(root), now + 2.0).0.phase(),
+        "thinking"
+    );
+    writeln!(
+        file,
+        "{}",
+        json!({"type":"PLANNER_RESPONSE","status":"DONE","created_at":stamp(now + 4.),"step_index":3,"tool_calls":[{"name":"create_image"}]})
+    )
+    .unwrap();
+    assert_eq!(
+        m.poll_sources(None, None, Some(root), now + 4.5).0.phase(),
+        "drawing"
+    );
+    writeln!(
+        file,
+        "{}",
+        json!({"type":"VIEW_FILE","status":"DONE","created_at":stamp(now + 6.),"step_index":4})
+    )
+    .unwrap();
+    assert_eq!(
+        m.poll_sources(None, None, Some(root), now + 6.6).0.phase(),
+        "checking"
+    );
+    writeln!(
+        file,
+        "{}",
+        json!({"type":"CODE_ACTION","status":"ERROR","created_at":stamp(now + 9.),"step_index":5})
+    )
+    .unwrap();
+    assert_eq!(
+        m.poll_sources(None, None, Some(root), now + 9.5).0.phase(),
+        "oops"
+    );
+    writeln!(
+        file,
+        "{}",
+        json!({"type":"GENERIC","status":"CANCELED","created_at":stamp(now + 12.),"step_index":6})
+    )
+    .unwrap();
+    assert_eq!(
+        m.poll_sources(None, None, Some(root), now + 12.5).0.phase(),
+        "paused"
+    );
+}
+
+#[test]
+fn log_accurate_command_subagent_and_nonfatal_error_mapping() {
+    use pet_core::{ag_tool, ag_tool_with_args, codex_tool};
+    assert_eq!(ag_tool("swarm_wait"), ("thinking", "整理思路中..."));
+    assert_eq!(
+        ag_tool_with_args("run_command", "cd /repo && git -C sub diff --stat", ""),
+        ("reading", "查阅文件")
+    );
+    assert_eq!(
+        ag_tool_with_args("run_command", "export PATH=/bin && grep -rn foo .", ""),
+        ("reading", "查阅文件")
+    );
+    assert_eq!(
+        ag_tool_with_args("run_command", "cargo test --workspace", ""),
+        ("running", "执行终端命令")
+    );
+    assert_eq!(
+        ag_tool_with_args("invoke_subagent", "", "image-generator"),
+        ("coding", "绘制插画中")
+    );
+    assert_eq!(
+        ag_tool_with_args("invoke_subagent", "", "browser"),
+        ("running", "浏览网页中")
+    );
+    assert_eq!(
+        ag_tool_with_args("invoke_subagent", "", "research"),
+        ("reading", "查阅资料")
+    );
+    assert_eq!(
+        codex_tool("exec_command", "env PATH=/usr/bin apply_patch <<'EOF'"),
+        ("coding", "编辑代码")
+    );
+    assert_eq!(
+        codex_tool("exec_command", "set -e; defaults read com.apple.finder"),
+        ("reading", "查阅文件")
+    );
+    assert_eq!(
+        codex_tool("exec_command", "pgrep -x SlizmPet"),
+        ("reading", "查阅文件")
+    );
+    assert_eq!(codex_tool("automation_update", ""), ("coding", "安排定时任务"));
+
+    // Verify AG transcript: non-fatal ERROR_MESSAGE does not freeze turn; parallel tool_calls skip update_focus;
+    // invoke_subagent(image-generator) -> drawing; run_command(git diff) -> reading.
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let dir = root.join(format!("antigravity/brain/{ID}/.system_generated/logs"));
+    fs::create_dir_all(&dir).unwrap();
+    let mut file = fs::File::create(dir.join("transcript.jsonl")).unwrap();
+    let now = pet_core::now().floor();
+    let stamp = |at: f64| {
+        chrono::DateTime::from_timestamp(at as i64, 0)
+            .unwrap()
+            .to_rfc3339()
+    };
+    let mut m = Monitor::default();
+    writeln!(
+        file,
+        "{}",
+        json!({"type":"ERROR_MESSAGE","source":"SYSTEM","status":"DONE","created_at":stamp(now),"step_index":1})
+    )
+    .unwrap();
+    assert_eq!(
+        m.poll_sources(None, None, Some(root), now + 0.5).0.phase(),
+        "oops"
+    );
+    writeln!(
+        file,
+        "{}",
+        json!({"type":"PLANNER_RESPONSE","status":"DONE","created_at":stamp(now + 2.),"step_index":2,
+               "tool_calls":[{"name":"invoke_subagent","args":{"TypeName":"\"image-generator\""}},
+                             {"name":"update_focus","args":{"focus":"\"x\""}}]})
+    )
+    .unwrap();
+    assert_eq!(
+        m.poll_sources(None, None, Some(root), now + 2.5).0.phase(),
+        "drawing"
+    );
+    writeln!(
+        file,
+        "{}",
+        json!({"type":"PLANNER_RESPONSE","status":"DONE","created_at":stamp(now + 5.),"step_index":3,
+               "tool_calls":[{"name":"run_command","args":{"CommandLine":"\"cd /repo && git diff SECRET\""}}]})
+    )
+    .unwrap();
+    let (v, _) = m.poll_sources(None, None, Some(root), now + 5.5);
+    assert_eq!(v.phase(), "reading");
+    assert!(!serde_json::to_string(&v).unwrap().contains("SECRET"));
+
+    // Verify Codex rollout: reasoning -> thinking, exec_command(rg/apply_patch) -> reading/coding without leaking command.
+    let codex_root = tmp.path().join("codex-sessions");
+    let date = chrono::Local::now();
+    let folder = codex_root.join(date.format("%Y/%m/%d").to_string());
+    fs::create_dir_all(&folder).unwrap();
+    let rollout = folder.join(format!("rollout-{ID}.jsonl"));
+    let row = |kind: &str, p: serde_json::Value| {
+        format!(
+            "{}\n",
+            json!({"timestamp":date.to_rfc3339(),"type":kind,"payload":p})
+        )
+    };
+    let mut logs = Logs::default();
+    fs::write(
+        &rollout,
+        row("response_item", json!({"type":"reasoning"}))
+            + &row(
+                "response_item",
+                json!({"type":"function_call","name":"exec_command","arguments":r#"{"cmd":"cd /p && rg SECRET ."}"#}),
+            ),
+    )
+    .unwrap();
+    let batch = logs.scan(&codex_root, pet_core::now());
+    assert_eq!(batch.len(), 1);
+    assert_eq!(batch[0].state, "reading");
+    assert!(!serde_json::to_string(&batch).unwrap().contains("SECRET"));
+}

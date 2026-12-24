@@ -41,6 +41,19 @@ struct Sessions {
         let batch = agLogs.scan(now: date)
         precondition(batch.map(\.state) == ["thinking", "coding", "celebrate"] && batch.allSatisfy { $0.client == .cli })
         precondition(agLogs.scan(now: date).isEmpty)
+        let extraRows = """
+        {"type":"PLANNER_RESPONSE","status":"DONE","created_at":"\(stamp)","step_index":4,"tool_calls":[{"name":"create_image"}]}
+        {"type":"VIEW_FILE","status":"DONE","created_at":"\(stamp)","step_index":5}
+        {"type":"CODE_ACTION","status":"ERROR","created_at":"\(stamp)","step_index":6}
+        {"type":"GENERIC","status":"CANCELED","created_at":"\(stamp)","step_index":7}
+        """
+        let agHandle = try FileHandle(forWritingTo: transcript)
+        try agHandle.seekToEnd()
+        try agHandle.write(contentsOf: Data((extraRows + "\n").utf8))
+        try agHandle.close()
+        let extra = agLogs.scan(now: date)
+        precondition(extra.map(\.state) == ["coding", "thinking", "oops", "idle"])
+        precondition(extra[0].label == "绘制插画中" && extra[1].event == "PostToolUse" && extra[3].event == "Interrupt")
         let isolated = SantaStateStore(file: a, clock: { now })
         isolated.tick(logs: batch, source: .antigravity)
         precondition(isolated.sessions.first?.key.agent == .agyCLI && isolated.current.phase == .celebrate)
@@ -211,6 +224,11 @@ struct Sessions {
         now += 6
         clients.tick()
         precondition(!clients.sessions.contains { $0.key == SessionKey(agent: .agyCLI, id: "long-think") })
+        precondition(SantaEvent.classifyAGTool("swarm_wait").0 == "thinking")
+        precondition(SantaEvent.classifyAGTool("run_command", command: "cd /tmp && git -C repo diff").0 == "reading")
+        precondition(SantaEvent.classifyAGTool("invoke_subagent", subagent: "image-generator").1 == "绘制插画中")
+        precondition(SantaEvent.classifyCodexTool("exec_command", command: "env PATH=/bin apply_patch").0 == "coding")
+        precondition(SantaEvent.classifyCodexTool("exec_command", command: "pgrep -x SlizmPet").0 == "reading")
         print("PASS: four independent sources, CLI navigation isolation, old agy records, long thinking and large Codex logs")
     }
 }

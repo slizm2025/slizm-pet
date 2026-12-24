@@ -229,12 +229,21 @@ final class SantaBubbleView: NSView {
         path.stroke()
         NSGraphicsContext.current?.imageInterpolation = .high
         for (i, line) in lines.enumerated() {
-            let rect = row(i)
-            if i > 0 {
+            let rect = row(i);
+            let prevAttention = i > 0 && lines[i - 1].attention;
+            if i > 0 && !line.attention && !prevAttention {
                 ink.withAlphaComponent(0.12).setFill()
                 NSRect(x: body.minX+39, y: rect.maxY, width: body.width-52, height: 0.5).fill()
             }
-            if let hover, hover == line.agent && (line.count > 1 || hover.isCLI || hover.runningApp != nil) {
+            let hovered = hover != nil && hover == line.agent && (line.count > 1 || hover!.isCLI || hover!.runningApp != nil)
+            if line.attention {
+                let fill = NSColor(rgb: dark ? 0xFFCB79 : 0xEA9A1C)
+                let alpha: CGFloat = hovered
+                    ? (pressedLine == nil ? (dark ? 0.20 : 0.24) : (dark ? 0.26 : 0.31))
+                    : (dark ? 0.13 : 0.16)
+                fill.withAlphaComponent(alpha).setFill()
+                NSBezierPath(roundedRect: rect.insetBy(dx: 0, dy: 1.5), xRadius: 14, yRadius: 14).fill()
+            } else if hovered {
                 ink.withAlphaComponent(pressedLine == nil ? 0.06 : 0.11).setFill()
                 NSBezierPath(roundedRect: rect, xRadius: 15, yRadius: 15).fill()
             }
@@ -248,7 +257,11 @@ final class SantaBubbleView: NSView {
         if let agent = line.agent {
             AgentArtwork.icon(agent).draw(in: icon)
         } else {
-            NSImage(systemSymbolName: "play.circle", accessibilityDescription: nil)?.draw(in: icon.insetBy(dx: 5, dy: 5))
+            let cfg = NSImage.SymbolConfiguration(pointSize: 16, weight: .regular).applying(.init(paletteColors: [ink]))
+            if let symbol = NSImage(systemSymbolName: "play.circle", accessibilityDescription: nil)?.withSymbolConfiguration(cfg) {
+                symbol.draw(at: NSPoint(x: icon.midX - symbol.size.width / 2, y: icon.midY - symbol.size.height / 2),
+                            from: .zero, operation: .sourceOver, fraction: 1)
+            }
         }
         let style = NSMutableParagraphStyle()
         style.lineBreakMode = .byTruncatingTail

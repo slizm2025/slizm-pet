@@ -48,9 +48,51 @@ struct Smoke {
         for phase in StudioPhase.allCases {
             store.preview(phase: phase)
             precondition(store.current.phase == phase && store.current.state == phase.base)
+            let line = StatusLine(name: "Antigravity", state: phase.base, label: phase.title(.fortune), phase: phase)
+            precondition(!line.activity.symbol.isEmpty && !line.activity.title.isEmpty)
         }
         store.clearPreview()
         print("PASS: 16 preview phases and hook mapping")
+
+        // Verify transient holds (greeting / checking / oops) and PostInvocation -> thinking transition.
+        func sendAG(_ event: String, _ state: SantaState, _ label: String, session: String = "s1") throws {
+            let data = try JSONSerialization.data(withJSONObject: [
+                "state": state.rawValue, "label": label, "event": event, "updatedAt": now, "session": session
+            ])
+            try data.write(to: url, options: .atomic)
+            store.tick()
+        }
+        try sendAG("SessionStart", .thinking, "新任务开始啦")
+        now += 0.008
+        try sendAG("PreInvocation", .thinking, "认真思考中...")
+        now += 0.5
+        store.tick()
+        precondition(store.current.phase == .greeting && store.sessions.first?.snapshot.phase == .greeting)
+        now += 1.2
+        store.tick()
+        precondition(store.current.phase == .thinking && store.sessions.first?.snapshot.phase == .thinking)
+        now += 1
+        try sendAG("PostInvocation", .thinking, "检查进度中...")
+        precondition(store.current.phase == .checking)
+        now += 3
+        store.tick()
+        precondition(store.current.phase == .thinking && store.sessions.first?.snapshot.phase == .thinking)
+        now += 1
+        try sendAG("PostToolUse", .oops, "咦，有点小状况")
+        now += 0.016
+        try sendAG("PostInvocation", .thinking, "检查进度中...")
+        now += 0.01
+        try sendAG("PreInvocation", .thinking, "整理思路中...")
+        now += 1
+        store.tick()
+        precondition(store.current.phase == .oops && store.current.state == .oops && store.current.priority == 4)
+        now += 2
+        store.tick()
+        precondition(store.current.phase == .thinking && store.current.priority == 3)
+        now += 400
+        store.tick()
+        precondition(store.sessions.isEmpty)
+        print("PASS: transient holds (greeting, checking, oops) and PostInvocation transition")
         func send(_ state: SantaState) throws {
             let data = try JSONSerialization.data(withJSONObject: ["state": state.rawValue, "updatedAt": now])
             try data.write(to: url, options: .atomic)

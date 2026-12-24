@@ -46,7 +46,7 @@ fn publish(dir: &Path, product: Product, event: &Event) -> io::Result<()> {
     atomic_write(&path, &bytes)
 }
 
-use pet_core::ag_tool;
+use pet_core::ag_tool_with_args;
 
 fn parse(v: &Value, product: Product, root: &Path, name: &str) -> Option<Event> {
     let codex = product == Product::Codex;
@@ -83,6 +83,8 @@ fn parse(v: &Value, product: Product, root: &Path, name: &str) -> Option<Event> 
         (true, "Stop") => ("celebrate", "本轮结束"),
         (true, "Interrupt") => ("idle", "已中断"),
         (false, "SessionStart") => ("thinking", "新任务开始啦"),
+        (false, "PermissionRequest") => ("idle", "等待授权"),
+        (false, "Interrupt") => ("idle", "已中断"),
         (false, "PreInvocation") => (
             "thinking",
             if v["invocationNum"].as_i64().unwrap_or_default() == 0 {
@@ -91,12 +93,23 @@ fn parse(v: &Value, product: Product, root: &Path, name: &str) -> Option<Event> 
                 "整理思路中..."
             },
         ),
-        (false, "PreToolUse") => ag_tool(
-            &v["toolCall"]["name"]
+        (false, "PreToolUse") => {
+            let args = &v["toolCall"]["args"];
+            let command = args["CommandLine"]
                 .as_str()
-                .unwrap_or_default()
-                .to_ascii_lowercase(),
-        ),
+                .or(args["command"].as_str())
+                .or(args["cmd"].as_str())
+                .unwrap_or_default();
+            let subagent = args["TypeName"]
+                .as_str()
+                .or(args["type_name"].as_str())
+                .unwrap_or_default();
+            ag_tool_with_args(
+                v["toolCall"]["name"].as_str().unwrap_or_default(),
+                command,
+                subagent,
+            )
+        }
         (false, "PostToolUse") if error() => ("oops", "咦，有点小状况"),
         (false, "PostToolUse") => ("thinking", "步骤完成，继续~"),
         (false, "PostInvocation") => ("thinking", "检查进度中..."),
@@ -131,13 +144,33 @@ fn parse(v: &Value, product: Product, root: &Path, name: &str) -> Option<Event> 
         v["workspacePaths"][0].as_str()
     }
     .or(v["cwd"].as_str());
+    let project_name = cwd.and_then(project);
+    if codex {
+        let obj = v.as_object();
+        // Skip Codex Desktop ephemeral background threads (e.g. Ambient Suggestions) that have
+        // no persisted rollout or valid workspace directory and cannot be opened in the UI.
+        let has_empty_transcript = obj
+            .and_then(|m| m.get("transcript_path"))
+            .is_some_and(|t| t.as_str().is_none_or(|s| s.trim().is_empty()));
+        let has_empty_cwd = obj
+            .and_then(|m| m.get("cwd"))
+            .is_some_and(|_| project_name.is_none());
+        let internal_cwd = cwd.is_some_and(|path| {
+            let norm = path.replace('\\', "/").to_ascii_lowercase();
+            norm.contains("/.codex/ambient-suggestions") || norm.contains("/.codex/.tmp")
+        });
+        if internal_cwd || (client != Some(Client::Cli) && (has_empty_transcript || has_empty_cwd))
+        {
+            return None;
+        }
+    }
     Some(Event {
         state: state.into(),
         label: label.into(),
         event: name.into(),
         updated_at: pet_core::now(),
         session,
-        project: cwd.and_then(project),
+        project: project_name,
         turn: v["turn_id"].as_str().and_then(identifier),
         client,
     })

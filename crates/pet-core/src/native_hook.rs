@@ -1,4 +1,4 @@
-use crate::files::{atomic_write, private_dir, regular};
+use crate::files::{atomic_write, atomic_write_mode, private_dir, regular};
 use serde_json::{json, Value};
 use std::{
     fs,
@@ -70,12 +70,7 @@ pub fn configure(root: &Path, binary: Option<&[u8]>) -> io::Result<()> {
         if data.is_empty() || exe.is_symlink() || (!hooks.contains_key(KEY) && exe.try_exists()?) {
             return Err(io::Error::other("请检查内置 Hook 或目标文件冲突"));
         }
-        atomic_write(&exe, data)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&exe, fs::Permissions::from_mode(0o700))?;
-        }
+        atomic_write_mode(&exe, data, 0o700)?;
         if hooks.insert(KEY.into(), entry).is_some() {
             return Ok(());
         }

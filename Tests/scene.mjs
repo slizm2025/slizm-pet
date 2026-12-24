@@ -33,17 +33,42 @@ try{
   if(width===620){
     await page.mouse.move(135,190);
     assert(await page.evaluate(()=>pet.status().x<-.5 && pet.status().y>0));
-    await page.mouse.move(310,248);
+    await page.waitForFunction(()=>pet.status().iris[0]<-.7 && pet.status().iris[1]>.3);
+    inspect(await shot('look-left'));
+    await page.mouse.move(485,395);
+    await page.waitForFunction(()=>pet.status().iris[0]>.7 && pet.status().iris[1]<-.3);
+    inspect(await shot('look-right'));
+    await page.evaluate(()=>pet.update({quiet:true}));
+    await page.waitForFunction(()=>pet.status().iris.every(v=>v===0));
+    await page.evaluate(()=>pet.update({quiet:false}));
+    await page.waitForFunction(()=>pet.status().iris[0]>.7);
+    await page.evaluate(()=>pet.update({drag:true}));
+    await page.waitForFunction(()=>Math.abs(pet.status().iris[0])<.01);
+    await page.evaluate(()=>pet.update({drag:false}));
+    await page.waitForFunction(()=>pet.status().iris[0]>.7);
   }
-  const states=width===620?['greeting','thinking','reading','searching','coding','drawing','running','dispatch','checking','waiting','reply','paused','oops','celebrate','sleep']:['coding'];
+  const allStates=['idle','greeting','thinking','reading','searching','coding','drawing','running','dispatch','checking','waiting','reply','paused','oops','celebrate','sleep'];
+  const states=width===620?allStates.slice(1):['coding'];
   for(const state of states){
     await page.evaluate(state=>pet.update({state}),state);
     await page.waitForFunction(s=>pet.status().weights[s]>.995,state);
+    assert(await page.evaluate(()=>pet.status().iris.every(v=>Math.abs(v)<.006)));
+    if(width===620 && state==='greeting')await page.mouse.move(310,291);
     const img=await shot(state),top=inspect(img);
     if(state==='coding')assert(top<idle-Math.min(width,height)*.052);
     if(state==='running'||state==='coding'){
       await page.waitForTimeout(260);assert(!img.equals(await shot(`${state}-move`)));
     }
+  }
+  if(width===188){
+    for(const state of allStates){
+      await page.evaluate(s=>pet.update({state:s,quiet:true,x:1,y:1}),state);
+      await page.waitForFunction(s=>pet.status().weights[s]>.995,state);
+      assert(await page.evaluate(()=>pet.status().iris.every(v=>v===0)));
+      inspect(await page.screenshot({omitBackground:true}));
+    }
+    await page.evaluate(()=>pet.update({state:'idle',quiet:false,x:0,y:0}));
+    await page.waitForFunction(()=>pet.status().weights.idle>.995);
   }
   await page.mouse.move(width/2,height/2);await page.mouse.down();await page.mouse.move(width/2+95,height/2);await page.mouse.up();
   assert(await page.evaluate(()=>pet.status().yaw>.5));

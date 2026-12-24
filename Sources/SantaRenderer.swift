@@ -11,6 +11,7 @@ final class SantaCanvasView: NSView {
     var skin: PetSkin = .fortune {
         didSet {
             guard skin != oldValue else { return }
+            lastPayload = nil
             stage?.loadScene(skin)
             if running { startAnimating() }
         }
@@ -25,7 +26,18 @@ final class SantaCanvasView: NSView {
     private var still: NSImageView?
     private var running = false
     private var glanceTimer: Timer?
+    private struct StagePayload: Equatable {
+        let state: String
+        let dual: Bool
+        let x: CGFloat
+        let y: CGFloat
+        let snow: Bool
+        let quiet: Bool
+        let drag: Bool
+        let visible: Bool
+    }
     private var lastGaze = CGPoint.zero
+    private var lastPayload: StagePayload?
     private var phase = StudioPhase.idle
     private var dual = false
 
@@ -35,6 +47,7 @@ final class SantaCanvasView: NSView {
         resting = phase == .sleep && snapshot.event == "rest"
         if running && stage == nil && !resting { startAnimating(); return }
         updateReleaseTimer()
+        updateGlanceTimer()
         syncStage()
     }
 
@@ -51,6 +64,7 @@ final class SantaCanvasView: NSView {
     }
 
     @objc private func motionChanged() {
+        updateGlanceTimer()
         syncStage()
         updateBreathing()
     }
@@ -77,6 +91,7 @@ final class SantaCanvasView: NSView {
         stage?.onReady = nil
         stage?.removeFromSuperview()
         stage = nil
+        lastPayload = nil
         pendingWave = false
     }
 
@@ -115,20 +130,46 @@ final class SantaCanvasView: NSView {
     }
 
     private func gaze() -> CGPoint {
-        guard let window, running, !isDragging, !reduced, phase != .sleep else { return .zero }
+        guard let window, running, !isDragging, !reduced, phase != .sleep, phase != .paused,
+              bounds.width > 0, bounds.height > 0 else { return .zero }
         let p = convert(window.mouseLocationOutsideOfEventStream, from: nil)
-        let x = p.x / bounds.width - 0.5, y = p.y / bounds.height - 0.59
-        let falloff = min(1, max(0, 1.8 - hypot(x,y)))
-        return CGPoint(x: tanh(x * 3) * falloff, y: tanh(y * 3) * falloff)
+        let x = p.x / bounds.width - 0.5, y = p.y / bounds.height - (phase == .idle ? 0.53 : 0.59)
+        let distance = hypot(x, y)
+        let project: (CGFloat) -> CGFloat = { v in
+            let direction = self.phase == .idle
+                ? v / max(0.34, distance)
+                : tanh(v * 3) * min(1, max(0, 1.8 - distance))
+            return (direction * 100).rounded() / 100
+        }
+        return CGPoint(x: project(x), y: project(y))
+    }
+
+    private func updateGlanceTimer() {
+        guard running, stage?.ready == true, !reduced, phase != .sleep, phase != .paused else {
+            glanceTimer?.invalidate()
+            glanceTimer = nil
+            return
+        }
+        guard glanceTimer == nil else { return }
+        glanceTimer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, !self.isHovered, self.lastGaze != self.gaze() else { return }
+                self.syncStage()
+            }
+        }
     }
 
     private func syncStage(wave: Bool = false) {
         guard let stage, stage.ready else { return }
         let point = gaze()
         lastGaze = point
-        stage.send(["state": phase.rawValue, "dual": dual, "wave": wave,
-                    "x": point.x, "y": point.y, "snow": showSnow, "quiet": reduced,
-                    "drag": isDragging, "visible": running])
+        let payload = StagePayload(state: phase.rawValue, dual: dual, x: point.x, y: point.y,
+                                   snow: showSnow, quiet: reduced, drag: isDragging, visible: running)
+        if !wave && payload == lastPayload { return }
+        lastPayload = payload
+        stage.send(["state": payload.state, "dual": payload.dual, "wave": wave,
+                    "x": payload.x, "y": payload.y, "snow": payload.snow, "quiet": payload.quiet,
+                    "drag": payload.drag, "visible": payload.visible])
     }
     private var reduced: Bool { quiet || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
 
@@ -152,8 +193,11 @@ final class SantaCanvasView: NSView {
 
     required init?(coder: NSCoder) { fatalError() }
 
+    deinit {
+        NSWorkspace.shared.notificationCenter.removeObserver(self)
+    }
+
     func startAnimating() {
-        glanceTimer?.invalidate()
         running = true
         if stage == nil && !resting {
             installStage()
@@ -161,6 +205,7 @@ final class SantaCanvasView: NSView {
         }
         updateReleaseTimer()
         guard stage?.ready == true else {
+            updateGlanceTimer()
             showStill(sleeping: resting)
             return
         }
@@ -168,18 +213,12 @@ final class SantaCanvasView: NSView {
         still = nil
         syncStage(wave: pendingWave)
         pendingWave = false
-        glanceTimer = Timer.scheduledTimer(withTimeInterval: 0.09, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated {
-                guard let self, !self.isHovered, self.lastGaze != self.gaze() else { return }
-                self.syncStage()
-            }
-        }
+        updateGlanceTimer()
     }
 
     func stopAnimating() {
-        glanceTimer?.invalidate()
-        glanceTimer = nil
         running = false
+        updateGlanceTimer()
         updateReleaseTimer()
         updateBreathing()
         syncStage()

@@ -137,6 +137,8 @@ struct SantaSnapshot: Equatable {
     var event: String
     var updatedAt: TimeInterval
     var overridePhase: StudioPhase?
+    var holdPhase: StudioPhase?
+    var holdUntil: TimeInterval = 0
 
     var phase: StudioPhase {
         if let overridePhase { return overridePhase }
@@ -172,8 +174,17 @@ struct SantaSnapshot: Equatable {
 
     func presented(at now: TimeInterval) -> Self {
         var result = self
+        if let holdPhase {
+            if now < holdUntil {
+                result.overridePhase = holdPhase
+                if holdPhase == .oops { result.state = .oops }
+            } else {
+                result.overridePhase = .thinking
+            }
+            return result
+        }
         if (phase == .greeting && now - updatedAt >= 1.7) ||
-            (event == "PostToolUse" && phase == .checking && now - updatedAt >= 3) {
+            (["PostToolUse", "PostInvocation"].contains(event) && phase == .checking && now - updatedAt >= 3) {
             result.overridePhase = .thinking
         }
         return result
@@ -240,8 +251,16 @@ final class SantaStateStore {
     private var records: [SessionKey: SessionActivity] = [:]
     private(set) var sessions: [SessionActivity] = []
     private var activityLines: [StatusLine] = []
+    private struct SnapshotStamp: Equatable {
+        let inode: ino_t
+        let sec: Int
+        let nsec: Int
+        let size: off_t
+    }
     private var watchers: [DispatchSourceFileSystemObject] = []
+    private var coalesceTick: DispatchWorkItem?
     private var tails: [URL: EventTail] = [:]
+    private var snapshotStamps: [URL: SnapshotStamp] = [:]
     private var nextScan: TimeInterval = 0
     private var logMonitor: SessionLogMonitor?
     private var agMonitor: SessionLogMonitor?
@@ -283,7 +302,6 @@ final class SantaStateStore {
             let group = shown.filter { $0.key.agent == agent }
             guard let first = group.first else { return nil }
             var row = first.line
-            row.phase = first.snapshot.presented(at: now).phase
             row.count = group.count
             return row
         }
@@ -310,7 +328,9 @@ final class SantaStateStore {
             let fd = open(dir.path, O_EVTONLY)
             guard fd >= 0 else { continue }
             let source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: fd, eventMask: .write, queue: .main)
-            source.setEventHandler { [weak self] in MainActor.assumeIsolated { self?.tick() } }
+            source.setEventHandler { [weak self] in
+                MainActor.assumeIsolated { self?.scheduleTick() }
+            }
             source.setCancelHandler { close(fd) }
             watchers.append(source)
             source.resume()
@@ -325,7 +345,23 @@ final class SantaStateStore {
         }
     }
 
+    private func scheduleTick() {
+        // Coalesce multi-step atomic hook writes (append + tmp + rename) and parallel tool bursts.
+        guard coalesceTick == nil else { return }
+        let work = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.coalesceTick = nil
+                self.tick()
+            }
+        }
+        coalesceTick = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(20), execute: work)
+    }
+
     func stop() {
+        coalesceTick?.cancel()
+        coalesceTick = nil
         watchers.forEach { $0.cancel() }
         watchers.removeAll()
         logMonitor?.stop()
@@ -399,6 +435,23 @@ final class SantaStateStore {
         refresh(force: true)
     }
 
+    private func readSnapshot(_ url: URL) -> SantaEvent? {
+        let fd = open(url.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
+        guard fd >= 0 else { return nil }
+        let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        defer { try? file.close() }
+        var info = stat()
+        guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
+              info.st_size > 0, info.st_size <= 65536 else { return nil }
+        let stamp = SnapshotStamp(inode: info.st_ino, sec: info.st_mtimespec.tv_sec,
+                                  nsec: info.st_mtimespec.tv_nsec, size: info.st_size)
+        if snapshotStamps[url] == stamp { return nil }
+        guard let data = try? file.read(upToCount: 65536),
+              let raw = try? decoder.decode(SantaEvent.self, from: data) else { return nil }
+        snapshotStamps[url] = stamp
+        return raw
+    }
+
     func tick(logs: [SantaEvent] = [], source: Agent = .codex) {
         let now = clock()
         nextScan = now + 3
@@ -411,7 +464,7 @@ final class SantaStateStore {
                     if let raw = try? decoder.decode(SantaEvent.self, from: data) { batch.append(raw) }
                 }
             }
-            if let data = try? Data(contentsOf: file), let raw = try? decoder.decode(SantaEvent.self, from: data) { batch.append(raw) }
+            if let raw = readSnapshot(file) { batch.append(raw) }
             for raw in batch.sorted(by: { $0.updatedAt < $1.updatedAt }) {
                 if accept(raw, agent: agent, now: now) { incoming = true }
             }
@@ -448,20 +501,43 @@ final class SantaStateStore {
         }
         observed.insert(key.agent)
         let old = records[key]
-        let snap = SantaSnapshot(state: state, label: raw.label ?? state.defaultBubble, event: raw.event ?? "", updatedAt: raw.updatedAt)
+        var snap = SantaSnapshot(state: state, label: raw.label ?? state.defaultBubble, event: raw.event ?? "", updatedAt: raw.updatedAt)
         let turn = SantaEvent.identifier(raw.turn)
         let newTurn = turn != nil && old?.turn != nil && old?.turn != turn
         let starting = ["UserPromptSubmit", "SessionStart"].contains(snap.event)
+        let ending = ["Stop", "Interrupt"].contains(snap.event) || snap.state == .celebrate
         if let old {
             let delta = raw.updatedAt - old.snapshot.updatedAt
             guard delta > 0 else { return false }
-            if newTurn && !starting && (snap.event == "Stop" || snap.event == "Interrupt") { return false }
+            if newTurn && !starting && ending { return false }
             if fromLog && !starting && old.ended && !newTurn { return false }
-            if fromLog && !old.fromLog && !newTurn && !["Stop", "Interrupt"].contains(snap.event) {
+            if fromLog && !old.fromLog && !newTurn && !ending {
                 if delta < 8 || (old.line.attention && !starting) { return false }
             }
         }
-        let restart = starting || newTurn || (old?.ended == true && !["Stop", "Interrupt"].contains(snap.event))
+        let inherited: (StudioPhase, TimeInterval)? = {
+            guard let old, !newTurn, !old.ended else { return nil }
+            let s = old.snapshot
+            if let hp = s.holdPhase, raw.updatedAt < s.holdUntil { return (hp, s.holdUntil) }
+            if s.phase == .greeting && raw.updatedAt < s.updatedAt + 1.7 { return (.greeting, s.updatedAt + 1.7) }
+            if s.phase == .checking && ["PostToolUse", "PostInvocation"].contains(s.event) && raw.updatedAt < s.updatedAt + 3 {
+                return (.checking, s.updatedAt + 3)
+            }
+            if s.phase == .oops && !old.ended && raw.updatedAt < s.updatedAt + 3 { return (.oops, s.updatedAt + 3) }
+            return nil
+        }()
+        if let (hp, until) = inherited {
+            switch (snap.phase, snap.event) {
+            case (.thinking, "PreInvocation"), (.checking, "PostInvocation"):
+                snap.holdPhase = hp
+                snap.holdUntil = until
+            case (.checking, "PostToolUse") where hp == .oops:
+                snap.holdPhase = hp
+                snap.holdUntil = until
+            default: break
+            }
+        }
+        let restart = starting || newTurn || (old?.ended == true && !ending)
         records[key] = SessionActivity(key: key, snapshot: snap, started: restart ? raw.updatedAt : old?.started ?? raw.updatedAt,
             project: SantaEvent.projectName(raw.project) ?? old?.project, turn: turn ?? old?.turn, fromLog: fromLog,
             unclassified: client == nil && (old?.unclassified ?? true))
@@ -474,7 +550,14 @@ final class SantaStateStore {
         let oldLines = activityLines
         // Retain terminal timestamps briefly so late log lines cannot revive finished sessions.
         records = records.filter { now - $0.value.snapshot.updatedAt < 600 }
-        sessions = records.values.filter { now - $0.snapshot.updatedAt < $0.snapshot.lifetime }.sorted(by: SessionActivity.first)
+        sessions = records.values
+            .filter { now - $0.snapshot.updatedAt < $0.snapshot.lifetime }
+            .map { activity in
+                var presented = activity
+                presented.snapshot = activity.snapshot.presented(at: now)
+                return presented
+            }
+            .sorted(by: SessionActivity.first)
         activityLines = visibleActivities(at: now)
         if !previous.isEmpty && sessions.isEmpty { idleSince = now }
         if incoming { isManualPreview = false }
@@ -485,7 +568,7 @@ final class SantaStateStore {
 
         let before = current
         if let selected = sessions.first?.snapshot {
-            current = selected.presented(at: now)
+            current = selected
         } else {
             let state: SantaState = now - idleSince >= 90 ? .sleep : .idle
             current = SantaSnapshot(state: state, label: activeSkin.defaultBubble(for: state), event: "rest", updatedAt: idleSince)

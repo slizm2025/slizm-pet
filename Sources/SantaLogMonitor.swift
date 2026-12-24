@@ -2,33 +2,68 @@ import Foundation
 
 // Parsing runs on a private serial queue. Decode only lifecycle metadata, never messages or arguments.
 final class SessionLogMonitor {
+    private static func unquoteArg(_ raw: String?) -> String {
+        guard let raw else { return "" }
+        if raw.hasPrefix("\""), let data = raw.data(using: .utf8),
+           let decoded = try? JSONDecoder().decode(String.self, from: data) {
+            return decoded
+        }
+        return raw
+    }
+
     private struct AGRow: Decodable {
-        struct Call: Decodable { let name: String }
+        struct Call: Decodable {
+            let name: String
+            let args: [String: String]?
+            init(from decoder: Decoder) throws {
+                let c = try decoder.container(keyedBy: CodingKeys.self)
+                name = try c.decode(String.self, forKey: .name)
+                if let raw = try? c.decode([String: AnyString].self, forKey: .args) {
+                    args = raw.compactMapValues(\.value)
+                } else {
+                    args = nil
+                }
+            }
+            enum CodingKeys: String, CodingKey { case name, args }
+            private struct AnyString: Decodable {
+                let value: String?
+                init(from decoder: Decoder) throws {
+                    value = try? decoder.singleValueContainer().decode(String.self)
+                }
+            }
+        }
         let type, status, created_at: String
         let tool_calls: [Call]?
         let step_index: Int?
         var activity: (String, String, String)? {
             if status == "CANCELED" { return ("idle", "已中断", "Interrupt") }
-            if type == "ERROR_MESSAGE" || (type == "PLANNER_RESPONSE" && status == "ERROR") {
+            if type == "PLANNER_RESPONSE" && status == "ERROR" {
                 return ("oops", "任务遇到错误", "Stop")
+            }
+            // Transcript ERROR_MESSAGE entries are usually non-fatal/retried warnings followed by PLANNER_RESPONSE.
+            if type == "ERROR_MESSAGE" {
+                return ("oops", "工具出错", "ToolError")
             }
             switch type {
             case "USER_INPUT": return ("thinking", "思考中", "SessionStart")
             case "PLANNER_RESPONSE":
-                guard let name = tool_calls?.last?.name else {
+                let calls = tool_calls ?? []
+                let picked = calls.reversed().first {
+                    let n = $0.name.lowercased()
+                    return !n.contains("update_focus") && !n.contains("update_steps")
+                } ?? calls.last
+                guard let call = picked else {
                     return status == "DONE" ? ("celebrate", "本轮结束", "Stop") : ("thinking", "思考中", "PreInvocation")
                 }
-                switch name {
-                case "write_file", "edit_file", "replace_file_content", "write_to_file": return ("coding", "编辑代码", "PreToolUse")
-                case "read_file", "view_file", "list_dir", "grep_search": return ("reading", "翻阅文件", "PreToolUse")
-                case "search_web": return ("reading", "联网查阅", "PreToolUse")
-                case "ask_question": return ("idle", "等待回复", "PreToolUse")
-                case "generate_image": return ("coding", "绘制插画中", "PreToolUse")
-                case "invoke_subagent": return ("running", "派发小精灵", "PreToolUse")
-                default: return ("running", "调用工具", "PreToolUse")
-                }
-            case "GENERIC" where status == "DONE": return ("thinking", "整理结果", "PostToolUse")
-            case "GENERIC" where status == "ERROR": return ("oops", "工具出错", "ToolError")
+                let cmd = SessionLogMonitor.unquoteArg(call.args?["CommandLine"] ?? call.args?["command"] ?? call.args?["cmd"])
+                let subagent = SessionLogMonitor.unquoteArg(call.args?["TypeName"] ?? call.args?["type_name"])
+                let (state, label) = SantaEvent.classifyAGTool(call.name, command: cmd, subagent: subagent)
+                return (state, label, "PreToolUse")
+            case "GENERIC", "VIEW_FILE", "GREP_SEARCH", "LIST_DIRECTORY", "CODE_ACTION",
+                 "INVOKE_SUBAGENT", "RUN_COMMAND", "FIND_BY_NAME", "SEARCH_WEB", "BROWSER_SUBAGENT":
+                if status == "DONE" { return ("thinking", "整理结果", "PostToolUse") }
+                if status == "ERROR" { return ("oops", "工具出错", "ToolError") }
+                return nil
             default: return nil
             }
         }
@@ -37,8 +72,29 @@ final class SessionLogMonitor {
         struct Payload: Decodable {
             var type: String?
             var name: String?
+            var role: String?
+            var phase: String?
+            var arguments: String?
             var turn_id: String?
             var cwd: String?
+            enum CodingKeys: String, CodingKey { case type, name, role, phase, arguments, turn_id, cwd }
+            init(from decoder: Decoder) throws {
+                let c = try decoder.container(keyedBy: CodingKeys.self)
+                type = try? c.decode(String.self, forKey: .type)
+                name = try? c.decode(String.self, forKey: .name)
+                role = try? c.decode(String.self, forKey: .role)
+                phase = try? c.decode(String.self, forKey: .phase)
+                arguments = try? c.decode(String.self, forKey: .arguments)
+                turn_id = try? c.decode(String.self, forKey: .turn_id)
+                cwd = try? c.decode(String.self, forKey: .cwd)
+            }
+            var command: String {
+                guard let name = name?.lowercased(),
+                      ["bash", "exec_command", "shell", "powershell", "cmd"].contains(name),
+                      let arguments, let data = arguments.data(using: .utf8),
+                      let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return "" }
+                return (obj["cmd"] as? String) ?? (obj["command"] as? String) ?? ""
+            }
         }
         let timestamp: String
         let type: String
@@ -49,16 +105,13 @@ final class SessionLogMonitor {
             case ("event_msg", "task_started"), ("event_msg", "turn_started"): return ("thinking", "思考中", "UserPromptSubmit")
             case ("event_msg", "task_complete"), ("event_msg", "turn_complete"): return ("celebrate", "本轮结束", "Stop")
             case ("event_msg", "turn_aborted"): return ("idle", "已中断", "Interrupt")
+            case ("response_item", "reasoning"): return ("thinking", "思考中", "PreInvocation")
+            case ("response_item", "message") where payload.role == "assistant" && payload.phase == "commentary":
+                return ("thinking", "思考中", "PreInvocation")
             case ("response_item", "web_search_call"): return ("reading", "查阅资料", "PreToolUse")
             case ("response_item", "function_call"), ("response_item", "custom_tool_call"):
-                switch payload.name {
-                case "apply_patch", "edit", "write": return ("coding", "编辑代码", "PreToolUse")
-                case "exec_command", "shell", "bash": return ("running", "执行命令", "PreToolUse")
-                case "request_user_input": return ("idle", "等待回复", "PreToolUse")
-                case "spawn_agent": return ("running", "分派子任务", "PreToolUse")
-                case "view_image", "read_file": return ("reading", "查阅文件", "PreToolUse")
-                default: return ("running", "调用工具", "PreToolUse")
-                }
+                let (state, label) = SantaEvent.classifyCodexTool(payload.name ?? "", command: payload.command)
+                return (state, label, "PreToolUse")
             case ("response_item", "function_call_output"), ("response_item", "custom_tool_call_output"):
                 return ("thinking", "整理结果", "PostToolUse")
             default: return nil

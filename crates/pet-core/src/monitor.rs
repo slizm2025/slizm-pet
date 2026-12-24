@@ -125,6 +125,10 @@ struct Payload {
     cwd: Option<String>,
     turn_id: Option<String>,
     name: Option<String>,
+    role: Option<String>,
+    phase: Option<String>,
+    #[serde(default)]
+    arguments: Option<serde_json::Value>,
     originator: Option<String>,
     #[serde(default, deserialize_with = "optional_source")]
     source: Option<String>,
@@ -175,7 +179,7 @@ impl Cursor {
             }
         }
         let mut batch = Vec::new();
-        for line in bytes.split(|b| *b == b'\n') {
+        for line in bytes.split(|b| *b == b'\n').filter(|l| !l.is_empty()) {
             let Ok(row) = serde_json::from_slice::<Row>(line) else {
                 continue;
             };
@@ -193,10 +197,18 @@ impl Cursor {
                         ("celebrate", "本轮结束", "Stop")
                     }
                     ("event_msg", "turn_aborted") => ("idle", "已中断", "Interrupt"),
+                    ("response_item", "reasoning") => ("thinking", "思考中", "PreInvocation"),
+                    ("response_item", "message")
+                        if p.role.as_deref() == Some("assistant")
+                            && p.phase.as_deref() == Some("commentary") =>
+                    {
+                        ("thinking", "思考中", "PreInvocation")
+                    }
                     ("response_item", "web_search_call") => ("reading", "查阅资料", "PreToolUse"),
                     ("response_item", "function_call" | "custom_tool_call") => {
-                        let (state, label) =
-                            crate::codex_tool(p.name.as_deref().unwrap_or_default(), "");
+                        let tool_name = p.name.as_deref().unwrap_or_default();
+                        let command = extract_codex_command(tool_name, p.arguments.as_ref());
+                        let (state, label) = crate::codex_tool(tool_name, &command);
                         (state, label, "PreToolUse")
                     }
                     ("response_item", "function_call_output" | "custom_tool_call_output") => {
@@ -315,15 +327,20 @@ impl Monitor {
             ("antigravity-ide", Client::Desktop),
             ("antigravity-cli", Client::Cli),
         ] {
-            let brain = root.join(folder).join("brain");
-            if brain.is_symlink() || root.join(folder).is_symlink() {
+            let product_dir = root.join(folder);
+            let brain = product_dir.join("brain");
+            if brain.is_symlink() || product_dir.is_symlink() {
                 continue;
             }
             let Ok(entries) = fs::read_dir(brain) else {
                 continue;
             };
             for entry in entries.flatten() {
-                let Ok(id) = uuid::Uuid::parse_str(&entry.file_name().to_string_lossy()) else {
+                let Some(id) = entry
+                    .file_name()
+                    .to_str()
+                    .and_then(|s| uuid::Uuid::parse_str(s).ok())
+                else {
                     continue;
                 };
                 let sys = entry.path().join(".system_generated");
@@ -353,7 +370,7 @@ impl Monitor {
         for (_, path, id, client) in candidates.into_iter().take(24) {
             let mut tail = self.ag.remove(&path).unwrap_or_default();
             if let Ok((_, bytes)) = tail.read(&path, 256 * 1024, false) {
-                for line in bytes.split(|b| *b == b'\n') {
+                for line in bytes.split(|b| *b == b'\n').filter(|l| !l.is_empty()) {
                     if let Some(event) = ag_event(line, id, client) {
                         incoming |= self.store.accept(Product::Antigravity, event, true, now);
                     }
@@ -383,6 +400,7 @@ impl Monitor {
                     batch.extend(
                         bytes
                             .split(|b| *b == b'\n')
+                            .filter(|s| !s.is_empty())
                             .filter_map(|s| serde_json::from_slice::<Event>(s).ok()),
                     );
                 }
@@ -448,10 +466,49 @@ impl Monitor {
     }
 }
 
+fn extract_codex_command(tool: &str, arguments: Option<&serde_json::Value>) -> String {
+    if !matches!(
+        tool.to_ascii_lowercase().as_str(),
+        "bash" | "exec_command" | "shell" | "powershell" | "cmd"
+    ) {
+        return String::new();
+    }
+    let Some(val) = arguments else {
+        return String::new();
+    };
+    let parsed;
+    let obj = match val {
+        serde_json::Value::Object(map) => map,
+        serde_json::Value::String(s) => {
+            let Ok(serde_json::Value::Object(map)) = serde_json::from_str::<serde_json::Value>(s)
+            else {
+                return String::new();
+            };
+            parsed = map;
+            &parsed
+        }
+        _ => return String::new(),
+    };
+    obj.get("cmd")
+        .or_else(|| obj.get("command"))
+        .and_then(|v| v.as_str())
+        .map(str::to_owned)
+        .unwrap_or_default()
+}
+
+fn unquote_arg(value: Option<&serde_json::Value>) -> String {
+    let Some(raw) = value.and_then(|v| v.as_str()) else {
+        return String::new();
+    };
+    serde_json::from_str::<String>(raw).unwrap_or_else(|_| raw.to_owned())
+}
+
 fn ag_event(line: &[u8], id: uuid::Uuid, client: Client) -> Option<Event> {
     #[derive(Deserialize)]
     struct Call {
         name: String,
+        #[serde(default)]
+        args: Option<serde_json::Value>,
     }
     #[derive(Deserialize)]
     struct Step {
@@ -465,20 +522,68 @@ fn ag_event(line: &[u8], id: uuid::Uuid, client: Client) -> Option<Event> {
     let time = DateTime::parse_from_rfc3339(&row.created_at).ok()?;
     let (state, label, event) = match (row.r#type.as_str(), row.status.as_str()) {
         (_, "CANCELED") => ("idle", "已中断", "Interrupt"),
-        ("ERROR_MESSAGE", _) | ("PLANNER_RESPONSE", "ERROR") => ("oops", "任务遇到错误", "Stop"),
+        ("PLANNER_RESPONSE", "ERROR") => ("oops", "任务遇到错误", "Stop"),
+        // Transcript ERROR_MESSAGE entries are usually non-fatal/retried warnings followed by PLANNER_RESPONSE.
+        ("ERROR_MESSAGE", _) => ("oops", "工具出错", "ToolError"),
         ("USER_INPUT", _) => ("thinking", "思考中", "SessionStart"),
         ("PLANNER_RESPONSE", status) => {
-            match row.tool_calls.as_ref().and_then(|calls| calls.last()) {
+            let calls = row.tool_calls.as_deref().unwrap_or_default();
+            let picked = calls
+                .iter()
+                .rev()
+                .find(|c| {
+                    let n = c.name.to_ascii_lowercase();
+                    !n.contains("update_focus") && !n.contains("update_steps")
+                })
+                .or_else(|| calls.last());
+            match picked {
                 Some(call) => {
-                    let (state, label) = crate::ag_tool(&call.name);
+                    let args_map = call.args.as_ref().and_then(|v| v.as_object());
+                    let cmd = args_map
+                        .map(|m| {
+                            unquote_arg(
+                                m.get("CommandLine")
+                                    .or_else(|| m.get("command"))
+                                    .or_else(|| m.get("cmd")),
+                            )
+                        })
+                        .unwrap_or_default();
+                    let subagent = args_map
+                        .map(|m| unquote_arg(m.get("TypeName").or_else(|| m.get("type_name"))))
+                        .unwrap_or_default();
+                    let (state, label) = crate::ag_tool_with_args(&call.name, &cmd, &subagent);
                     (state, label, "PreToolUse")
                 }
                 None if status == "DONE" => ("celebrate", "本轮结束", "Stop"),
                 None => ("thinking", "思考中", "PreInvocation"),
             }
         }
-        ("GENERIC", "DONE") => ("thinking", "整理结果", "PostToolUse"),
-        ("GENERIC", "ERROR") => ("oops", "工具出错", "ToolError"),
+        (
+            "GENERIC"
+            | "VIEW_FILE"
+            | "GREP_SEARCH"
+            | "LIST_DIRECTORY"
+            | "CODE_ACTION"
+            | "INVOKE_SUBAGENT"
+            | "RUN_COMMAND"
+            | "FIND_BY_NAME"
+            | "SEARCH_WEB"
+            | "BROWSER_SUBAGENT",
+            "DONE",
+        ) => ("thinking", "整理结果", "PostToolUse"),
+        (
+            "GENERIC"
+            | "VIEW_FILE"
+            | "GREP_SEARCH"
+            | "LIST_DIRECTORY"
+            | "CODE_ACTION"
+            | "INVOKE_SUBAGENT"
+            | "RUN_COMMAND"
+            | "FIND_BY_NAME"
+            | "SEARCH_WEB"
+            | "BROWSER_SUBAGENT",
+            "ERROR",
+        ) => ("oops", "工具出错", "ToolError"),
         _ => return None,
     };
     // Multiple steps often share a whole-second timestamp.

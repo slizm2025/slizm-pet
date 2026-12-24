@@ -8,6 +8,23 @@ const {sin,cos,PI,abs,max,min}=Math;
 const vec=(...args)=>new T.Vector3(...args);
 const sides=[['L',-1],['R',1]];
 
+// Warp the painted irises in atlas pixels, pinning the eyelids and outer corners.
+function trackIrises(material,fortune,gaze){
+  material.onBeforeCompile=shader=>{
+    shader.uniforms.irisGaze={value:gaze};
+    const map=T.ShaderChunk.map_fragment.replace('vMapUv','eyeUv');
+    shader.fragmentShader='uniform vec2 irisGaze;\n'+shader.fragmentShader.replace('#include <map_fragment>',`
+      const float atlas=${fortune?'1536.0':'512.0'};
+      vec2 px=vMapUv*atlas;
+      vec2 center=${fortune?'px.x<1109.0?vec2(997.,72.):vec2(1221.,72.)':'px.x<224.0?vec2(195.,210.):vec2(255.,213.)'};
+      vec2 d=(px-center)/${fortune?'vec2(53.,41.)':'vec2(12.,11.)'};
+      float weight=1.0-smoothstep(.40,1.0,length(d));
+      vec2 eyeUv=vMapUv-weight*irisGaze*${fortune?'vec2(9.,-6.)':'vec2(2.2,-1.6)'}/atlas;
+      ${map}`);
+  };
+  material.customProgramCacheKey=()=>fortune?'iris-fortune':'iris-story';
+}
+
 async function loadToy(fortune,signal){
   const node=document.getElementById('model');
   if(!node){
@@ -100,25 +117,32 @@ async function start(){
   const toy=await loadToy(FORTUNE,signal);
   if(signal.aborted){release(toy);return}
   stage.add(toy);
+  const iris=new T.Vector2();
   let painted=0;
   const joints={};toy.traverse(m=>{
     if(m.isBone) joints[m.name]=m;
     if(m.isSkinnedMesh){
       m.frustumCulled=false;
       m.material.side=T.FrontSide;
-      if(m.material.map){
+      const oldMaterial=m.material;
+      if(oldMaterial.map){
         painted++;
-        if(FORTUNE)m.material.map.wrapS=m.material.map.wrapT=T.ClampToEdgeWrapping;
-        m.material.map.anisotropy=4;
-        m.material=new T.MeshBasicMaterial({map:m.material.map,alphaTest:.46,side:T.DoubleSide});
-      }else if(FORTUNE && ['Ruby','Jade','Gold','Pearl'].includes(m.material.name)){
-        const metal=m.material.name==='Gold';
-        m.material=new T.MeshPhysicalMaterial({color:m.material.color,metalness:metal?.34:.06,
+        if(FORTUNE)oldMaterial.map.wrapS=oldMaterial.map.wrapT=T.ClampToEdgeWrapping;
+        oldMaterial.map.anisotropy=4;
+        const eyes=FORTUNE||['eyeL','eyeR'].includes(oldMaterial.name);
+        m.material=new T.MeshBasicMaterial({map:oldMaterial.map,alphaTest:.46,side:T.DoubleSide});
+        if(eyes)trackIrises(m.material,FORTUNE,iris);
+        oldMaterial.dispose();
+      }else if(FORTUNE && ['Ruby','Jade','Gold','Pearl'].includes(oldMaterial.name)){
+        const metal=oldMaterial.name==='Gold';
+        m.material=new T.MeshPhysicalMaterial({color:oldMaterial.color,metalness:metal?.34:.06,
           clearcoat:.52,clearcoatRoughness:.24,roughness:metal?.38:.29});
-      }else if(['velvet','wool','wine','pants','Silk','Coral'].includes(m.material.name)){
-        const wool=m.material.name==='wool';
-        m.material=new T.MeshPhysicalMaterial({color:m.material.color,roughness:.95,sheen:.42,
+        oldMaterial.dispose();
+      }else if(['velvet','wool','wine','pants','Silk','Coral'].includes(oldMaterial.name)){
+        const wool=oldMaterial.name==='wool';
+        m.material=new T.MeshPhysicalMaterial({color:oldMaterial.color,roughness:.95,sheen:.42,
           sheenColor:wool?0xfff3df:0xda8d91,sheenRoughness:.83});
+        oldMaterial.dispose();
         // High-frequency thread variation stays anchored to the moving garment.
         m.material.onBeforeCompile=shader=>{
           shader.vertexShader='varying vec3 cloth;\n'+shader.vertexShader.replace('#include <begin_vertex>','#include <begin_vertex>\ncloth=position;');
@@ -168,8 +192,9 @@ async function start(){
     dual+=(+config.dual-dual)*ease;
     const t=time,beat=age.running*7.65,march=sin(beat)*pace;
     const click=pulse(t-gesture,0,.28,.9,1.27)*energy;
-    const wave=max(click,greeting*(q?1:pulse(age.greeting,0,.31,1.01,1.56)));
-    const waveTime=click>0?t-gesture:age.greeting;
+    const greetTime=age.greeting%2.4;
+    const wave=max(click,greeting*(q?1:pulse(greetTime,0,.31,1.01,1.56)));
+    const waveTime=click>0?t-gesture:greetTime;
     const sweep=energy*sin(11.4*waveTime-2.5)*pulse(waveTime,.16,.38,.93,1.35);
     const idea=thinking*pulse(age.thinking%4.8,.26,1.15,1.88,3.24)*energy;
     const sip=FORTUNE?0:idle*energy*smooth((sin(t*1.19-1.84)-.56)*2.6);
@@ -181,22 +206,25 @@ async function start(){
     const letter=dispatching(age.dispatch),send=energy*letter.reach;
     const pen=writing(age.checking),row=q?1:pen.row;
     const readScreen=typing(age.coding,1).rest*energy;
-    const bow=energy*(.055*checking*pen.flick+.115*greeting*pulse(age.greeting,.05,.32,.37,.75));
+    const bow=energy*(.055*checking*pen.flick+.115*greeting*pulse(greetTime,.05,.32,.37,.75));
     const lean=energy*(.068*thinking*sin(t*1.8)+.073*reading*sin(t*2.1)+.058*dual*work*sin(t*3));
     const facing=.015-(FORTUNE?.59:.78)*coding-.39*running+.153*dispatch-.15*drawing;
     stage.rotation.y=yaw+facing;
     p.ground.rotation.y=-facing;
     const depth=(FORTUNE?.348:.384)*seated+pace*(.033+.022*cos(2*beat))+celebrate*energy*finish.dip;
     Hips.position.set(0,(FORTUNE?.738:.768)-depth+jump+.13*drag,0);
-    Spine.rotation.set((.042-.049*readScreen)*coding+.075*reading+.09*sleep+.055*checking+.085*running+bow,
-      lean-.093*march,.049*march+.012*breathe-.11*drag+.064*dispatch*send+.043*wave);
-    Spine.scale.y=1+breathe*.013;
     gazeX+=(config.x-gazeX)*ease;
     gazeY+=(config.y-gazeY)*ease;
-    const turn=gazeX*energy*(1-sleep);
+    const attention=idle*energy*(1-drag)*(1-click)*(1-sip);
+    const glance=attention*gazeX;
+    Spine.rotation.set((.042-.049*readScreen)*coding+.075*reading+.09*sleep+.055*checking+.085*running+bow,
+      lean-.093*march,.049*march+.012*breathe-.11*drag+.064*dispatch*send+.043*wave-.018*glance);
+    Spine.scale.y=1+breathe*.013;
+    const awake=max(0,1-sleep-paused);
+    const turn=gazeX*energy*awake;
     const follow=dt===0?1:1-Math.exp(-dt*13);
     const targetY=(FORTUNE?0:.066)+turn*.17+lean*.72+.065*energy*idle*sin(t*.87)+(.29+.08*readScreen)*coding+.12*searching*scan+.22*dispatch*send-.14*drawing+.13*reply*scan;
-    const targetX=-.096+.2*sleep+.177*reading+(.135-.11*readScreen)*coding+.12*oops-.15*sip-.16*idea-.115*gazeY*energy*(1-sleep)+.019*breathe+bow+.17*(drawing+paused)+(.08+.065*row)*checking-.17*dispatch*send-.112*cheer;
+    const targetX=-.096+.2*sleep+.177*reading+(.135-.11*readScreen)*coding+.12*oops-.15*sip-.16*idea-.115*gazeY*energy*awake+.019*breathe+bow+.17*(drawing+paused)+(.08+.065*row)*checking-.17*dispatch*send-.112*cheer;
     const targetZ=.16*sleep-.07*idle+.14*idea-.21*oops+.064*wave+.105*searching-.14*reply+.06*drawing*stroke-.112*paused;
     look+=(targetY-look)*follow;tilt+=(targetX-tilt)*follow;roll+=(targetZ-roll)*follow;
     Head.rotation.set(clamp(tilt+.026*march,-.306,.32),look,roll+.029*march,'YXZ');
@@ -210,6 +238,7 @@ async function start(){
     if(t>nextBlink+.21)nextBlink+=[3.83,2.44,4.61,3.12][blinkIndex++%4];
     const blink=pulse(t-nextBlink,0,.068,.098,.208)*energy;
     const closed=max(blink,sleep,sip*.9,smooth((jump-.12)/.047),paused*.95);
+    iris.set(glance,gazeY*attention).multiplyScalar(1-closed);
     p.lids.visible=closed>.78;
     for(const side of ['L','R']){
       const eye=joints['Eye'+side];
@@ -247,11 +276,11 @@ async function start(){
     show(p.sweat,oops*(q?1:pulse(drop,0,.26,.83,1.12)));p.sweat.position.set(-1.005,2.65-.23*energy*smooth(drop),.29);
     show(p.sign,waiting);p.sign.position.set(1.049,1.026+.034*breathe,.294);
     p.wind.forEach((line,i)=>{
-      const f=q?.5:(t*1.7+i*.38)%1;
+      const f=q?[.3,.62,.42,.72,.5][i]:(t*1.7+i*.38)%1;
       show(line,running*sin(f*PI));line.position.set(.63+.92*f,.42+i*.267,.3);
       line.rotation.z=.084;
     });
-    show(p.response,reply);p.response.position.set(1.26,2.34+.06*breathe,.72);
+    show(p.response,reply);p.response.position.set(FORTUNE?1.44:1.54,(FORTUNE?2.94:3.16)+.06*breathe,.72);
     p.dots.forEach((dot,i)=>dot.position.y=.045*energy*sin(t*5-i*1.7));
     show(p.lens,searching);p.lens.position.set(.31+.158*scan,1.295+.045*breathe,.779);p.lens.rotation.z=.134*scan;
     const flight=letter.flight*energy;
@@ -276,8 +305,8 @@ async function start(){
       f.rotation.set(t*.92+i,0,t*1.25+i);
     });
     p.sparks.forEach((star,i)=>{
-      const a=(i-3)*.46;show(star,celebrate*(q?1:smooth((age.celebrate-.21-.035*abs(i-3))/.33)));
-      star.position.set((1.52+.084*cheer)*sin(a),2.03+1.75*cos(a)+.062*energy*sin(i+t*3),0);
+      const a=(i-3)*.5;show(star,celebrate*(q?1:smooth((age.celebrate-.21-.035*abs(i-3))/.33)));
+      star.position.set(((FORTUNE?1.68:1.78)+.084*cheer)*sin(a),2.02+1.76*cos(a)+.062*energy*sin(i+t*3),-.32);
       star.rotation.z=.33*sin(i+t*4*energy);
     });
     for(const [side,s] of sides){
@@ -306,7 +335,7 @@ async function start(){
       if(FORTUNE && s>0)go(celebrate,.504,.615+.085*cheer,.562);
       else go(celebrate,.906,.786+.348*cheer+.047*breathe,.242);
       go(oops,.742,.851,.456);
-      go(paused,.12,.366,.527);
+      go(paused,FORTUNE?.12:.185,FORTUNE?.366:.34,.527);
       go(reply,.182,.605+.034*breathe,.51);
       if(s===1){
         go(checking+drawing,p.brush.position.x+.02,p.brush.position.y+.02,p.brush.position.z-.047);
@@ -341,14 +370,14 @@ async function start(){
     canvas.onpointerdown=e=>{dragging=[e.clientX,yaw];canvas.setPointerCapture(e.pointerId)};
     canvas.onpointermove=e=>{
       if(dragging)yaw=clamp(dragging[1]+(e.clientX-dragging[0])*.006,-.43,.67);
-      else if(e.pointerType==='mouse')update({x:clamp((e.clientX-innerWidth/2)*3/innerHeight,-1,1),y:clamp((innerHeight*.4-e.clientY)*3/innerHeight,-1,1)});
+      else if(e.pointerType==='mouse')update({x:clamp((e.clientX-innerWidth/2)*3/innerHeight,-1,1),y:clamp((innerHeight*.47-e.clientY)*3/innerHeight,-1,1)});
     };
     canvas.onpointerleave=()=>update({x:0,y:0});
     canvas.onpointerup=e=>{if(dragging&&abs(e.clientX-dragging[0])<4){automatic=false;update({state:modes[(modes.indexOf(config.state)+1)%modes.length]})}dragging=null};
     canvas.onpointercancel=()=>dragging=null;
     canvas.ondblclick=()=>{automatic=true;yaw=0};
   }
-  window.pet={dispose,update:opts=>{automatic=false;update(opts)},status:()=>({...config,weights:{...weights},time,yaw,bones:Object.keys(joints).length})};
+  window.pet={dispose,update:opts=>{automatic=false;update(opts)},status:()=>({...config,iris:iris.toArray(),weights:{...weights},time,yaw,bones:Object.keys(joints).length})};
   animate(0);next=requestAnimationFrame(tick);
   hostBridge?.postMessage('ready');
 }

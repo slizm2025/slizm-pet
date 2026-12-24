@@ -23,6 +23,11 @@ fn install_update_remove_and_conflicts() {
         .unwrap();
     let exe = std::path::Path::new(cmd.trim_matches('"'));
     assert_eq!(fs::read(exe).unwrap(), b"two");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(fs::metadata(exe).unwrap().permissions().mode() & 0o777, 0o700);
+    }
     configure(&root, None).unwrap();
     configure(&root, None).unwrap();
     assert_eq!(read(), original);

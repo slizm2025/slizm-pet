@@ -528,19 +528,30 @@ final class SantaWindowController: NSObject, NSMenuDelegate {
     @objc private func removeAG() { configureAG(install: false) }
 
     private func configureAG(install: Bool) {
-        let task = Process(), errors = Pipe(), alert = NSAlert()
-        task.executableURL = Bundle.main.executableURL?.deletingLastPathComponent().appendingPathComponent("santa-hook")
-        task.arguments = [install ? "--install" : "--uninstall"]
-        task.standardError = errors
-        alert.messageText = "Antigravity Hook"
-        do {
-            try task.run()
-            task.waitUntilExit()
-            alert.informativeText = task.terminationStatus == 0
-                ? (install ? "已安装，请重启 Antigravity 或 agy。" : "已卸载，请重启 Antigravity 或 agy。")
-                : String(decoding: errors.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-        } catch { alert.informativeText = error.localizedDescription }
-        alert.runModal()
+        let executableURL = Bundle.main.executableURL?.deletingLastPathComponent().appendingPathComponent("santa-hook")
+        DispatchQueue.global(qos: .userInitiated).async {
+            let task = Process(), errors = Pipe()
+            task.executableURL = executableURL
+            task.arguments = [install ? "--install" : "--uninstall"]
+            task.standardError = errors
+            let message: String
+            do {
+                try task.run()
+                let errorData = errors.fileHandleForReading.readDataToEndOfFile()
+                task.waitUntilExit()
+                message = task.terminationStatus == 0
+                    ? (install ? "已安装，请重启 Antigravity 或 agy。" : "已卸载，请重启 Antigravity 或 agy。")
+                    : String(decoding: errorData, as: UTF8.self)
+            } catch {
+                message = error.localizedDescription
+            }
+            DispatchQueue.main.async {
+                let alert = NSAlert()
+                alert.messageText = "Antigravity Hook"
+                alert.informativeText = message
+                alert.runModal()
+            }
+        }
     }
 
     @objc private func handleSwitchSkin(_ sender: NSMenuItem) {

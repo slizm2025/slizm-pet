@@ -3,43 +3,44 @@ import {RoundedBoxGeometry} from 'three/addons/geometries/RoundedBoxGeometry.js'
 import {mergeGeometries} from 'three/addons/utils/BufferGeometryUtils.js';
 
 const gold=0xffcb74, cream=0xfff2da, red=0xaf1f39, spruce=0x3e7186, ink=0x243343;
-const paints=new Map();
-const sphere=new T.SphereGeometry(1,24,14);
-function mesh(parent,geo,color,x,y,z){
-  if(!paints.has(color)) paints.set(color,new T.MeshStandardMaterial({color,roughness:color===gold?.34:.65,metalness:color===gold?.28:0}));
-  const m=new T.Mesh(geo,paints.get(color));
-  m.position.set(x,y,z); parent.add(m); return m;
-}
-function box(p,c,x,y,z,w,h,d,r=.025){
-  return mesh(p,new RoundedBoxGeometry(w,h,d,2,r),c,x,y,z);
-}
-function ball(p,c,x,y,z,w,h=w,d=w){
-  const m=mesh(p,sphere,c,x,y,z); m.scale.set(w,h,d); return m;
-}
-function ring(p,c,x,y,z,r,t){return mesh(p,new T.TorusGeometry(r,t,10,40),c,x,y,z)}
-function cylinder(p,c,x,y,z,top,bottom,h){return mesh(p,new T.CylinderGeometry(top,bottom,h,32),c,x,y,z)}
-function blossom(p,x,y,z,r,c){
-  for(let i=0;i<5;i++){
-    const a=i*Math.PI*.4;
-    ball(p,c,x-r*.52*Math.sin(a),y+r*.52*Math.cos(a),z,r*.36,r*.5,r*.17).rotation.z=a;
-  }
-  ball(p,gold,x,y,z+r*.13,r*.245);
-}
-function flake(p,x,y,z,r,c){
-  for(let i=0;i<3;i++)box(p,c,x,y,z,r,.022,.018,.008).rotation.z=Math.PI*i/3;
-  ball(p,gold,x,y,z+.012,.028);
-}
-function star(p,c,x,y,z,r){
-  const shape=new T.Shape();
-  for(let i=0;i<10;i++){
-    const a=Math.PI*i/5,l=r*(i%2?.49:1);
-    shape[i?'lineTo':'moveTo'](l*Math.sin(a),l*Math.cos(a));
-  }
-  shape.closePath();
-  return mesh(p,new T.ExtrudeGeometry(shape,{depth:.024,bevelSegments:2,bevelSize:.009,bevelThickness:.009}),c,x,y,z);
-}
 
 export function props(root,head,FORTUNE){
+  // Keep shared prop materials and sphere geometry scoped per scene so release() disposes them cleanly.
+  const paints=new Map();
+  const sphere=new T.SphereGeometry(1,24,14);
+  function mesh(parent,geo,color,x,y,z){
+    if(!paints.has(color)) paints.set(color,new T.MeshStandardMaterial({color,roughness:color===gold?.34:.65,metalness:color===gold?.28:0}));
+    const m=new T.Mesh(geo,paints.get(color));
+    m.position.set(x,y,z); parent.add(m); return m;
+  }
+  function box(p,c,x,y,z,w,h,d,r=.025){
+    return mesh(p,new RoundedBoxGeometry(w,h,d,2,r),c,x,y,z);
+  }
+  function ball(p,c,x,y,z,w,h=w,d=w){
+    const m=mesh(p,sphere,c,x,y,z); m.scale.set(w,h,d); return m;
+  }
+  function ring(p,c,x,y,z,r,t){return mesh(p,new T.TorusGeometry(r,t,10,40),c,x,y,z)}
+  function cylinder(p,c,x,y,z,top,bottom,h){return mesh(p,new T.CylinderGeometry(top,bottom,h,32),c,x,y,z)}
+  function blossom(p,x,y,z,r,c){
+    for(let i=0;i<5;i++){
+      const a=i*Math.PI*.4;
+      ball(p,c,x-r*.52*Math.sin(a),y+r*.52*Math.cos(a),z,r*.36,r*.5,r*.17).rotation.z=a;
+    }
+    ball(p,gold,x,y,z+r*.13,r*.245);
+  }
+  function flake(p,x,y,z,r,c){
+    for(let i=0;i<3;i++)box(p,c,x,y,z,r,.022,.018,.008).rotation.z=Math.PI*i/3;
+    ball(p,gold,x,y,z+.012,.028);
+  }
+  function star(p,c,x,y,z,r){
+    const shape=new T.Shape();
+    for(let i=0;i<10;i++){
+      const a=Math.PI*i/5,l=r*(i%2?.49:1);
+      shape[i?'lineTo':'moveTo'](l*Math.sin(a),l*Math.cos(a));
+    }
+    shape.closePath();
+    return mesh(p,new T.ExtrudeGeometry(shape,{depth:.024,bevelSegments:2,bevelSize:.009,bevelThickness:.009}),c,x,y,z);
+  }
   const group=(p=root)=>{ const g=new T.Group(); p.add(g); return g; };
   const glasses=group(head);
   const lids=group(head);
@@ -75,6 +76,7 @@ export function props(root,head,FORTUNE){
     key.translate((j-4.5)*.119,.059,(i-1.5)*.104); keys.push(key);
   }
   mesh(laptop,mergeGeometries(keys),0xccdae7,0,0,0);
+  for(const key of keys)key.dispose();
   const lid=group(laptop); lid.position.set(0,.04,.314); lid.rotation.x=.32;
   box(lid,FORTUNE?0xfbd999:0x253c51,0,.34,0,1.43,.704,.062,.032);
   box(lid,FORTUNE?0x20655f:0x355670,0,.34,.032,1.38,.665,.023);

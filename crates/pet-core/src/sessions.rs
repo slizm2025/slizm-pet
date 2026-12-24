@@ -64,7 +64,19 @@ struct Record {
     turn: Option<String>,
     unknown: bool,
     lifetime: f64,
-    transition: Option<f64>,
+    hold: Option<(&'static str, f64)>,
+}
+
+fn active_hold(r: &Record, at: f64) -> Option<(&'static str, f64)> {
+    if let Some((phase, until)) = r.hold {
+        if at < until {
+            return Some((phase, until));
+        }
+    }
+    if r.task.phase == "oops" && !r.task.ended && at < r.task.updated_at + 3. {
+        return Some(("oops", r.task.updated_at + 3.));
+    }
+    None
 }
 
 fn describe(e: &Event) -> Option<(&'static str, u8, f64)> {
@@ -179,10 +191,26 @@ impl Store {
         let started = old
             .filter(|r| !start && !new_turn && (!r.task.ended || end))
             .map_or(e.updated_at, |r| r.task.started);
+        let inherited = old
+            .filter(|r| !new_turn && !r.task.ended)
+            .and_then(|r| active_hold(r, e.updated_at));
+        let (stored_phase, hold) = match (phase, e.event.as_str()) {
+            ("greeting", _) => ("thinking", Some(("greeting", e.updated_at + 1.7))),
+            ("thinking", "PreInvocation") if inherited.is_some() => ("thinking", inherited),
+            ("checking", "PostInvocation") => match inherited {
+                Some(h) => ("thinking", Some(h)),
+                None => ("thinking", Some(("checking", e.updated_at + 3.))),
+            },
+            ("checking", "PostToolUse") => match inherited {
+                Some(("oops", until)) => ("thinking", Some(("oops", until))),
+                _ => ("thinking", Some(("checking", e.updated_at + 3.))),
+            },
+            _ => (phase, None),
+        };
         let task = Task {
             agent: key.agent(),
             id,
-            phase,
+            phase: stored_phase,
             priority,
             started,
             updated_at: e.updated_at,
@@ -200,11 +228,7 @@ impl Store {
             turn: turn.or_else(|| old?.turn.clone()),
             unknown: e.client.is_none() && old.is_none_or(|r| r.unknown),
             lifetime,
-            transition: match (phase, e.event.as_str()) {
-                ("greeting", _) => Some(1.7),
-                ("checking", "PostToolUse") => Some(3.),
-                _ => None,
-            },
+            hold,
         };
         self.records.insert(key, record);
         age < lifetime
@@ -221,8 +245,13 @@ impl Store {
                     return None;
                 }
                 let mut t = r.task.clone();
-                if r.transition.is_some_and(|at| age >= at) {
-                    t.phase = "thinking";
+                if let Some((phase, until)) = r.hold {
+                    if now < until {
+                        t.phase = phase;
+                        if phase == "oops" {
+                            t.priority = 4;
+                        }
+                    }
                 }
                 Some(t)
             })

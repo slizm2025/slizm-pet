@@ -24,6 +24,7 @@ use tauri::{
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 type State = Mutex<Pet>;
+type MonitorWake = Mutex<Option<std::sync::mpsc::SyncSender<()>>>;
 
 struct Pet {
     hook_message: Option<String>,
@@ -33,6 +34,7 @@ struct Pet {
     probing: bool,
     last_gaze: Instant,
     gaze: (i32, i32),
+    last_config: Option<String>,
     docked: bool,
     sleeping: bool,
     hidden: bool,
@@ -54,6 +56,7 @@ impl Default for Pet {
             probing: false,
             last_gaze: Instant::now(),
             gaze: (0, 0),
+            last_config: None,
             docked: false,
             sleeping: false,
             hidden: false,
@@ -78,8 +81,12 @@ impl Pet {
             .max(usize::from(self.preview.is_some()))
     }
 
-    fn update(&self, w: &WebviewWindow) -> Result<()> {
-        let data = serde_json::json!({"state":self.preview.unwrap_or_else(||self.view.phase()),"dual":self.preview.is_none()&&self.view.dual,"quiet":self.settings.quiet,"snow":self.settings.snow,"busy":self.preview.is_some()||!self.view.tasks.is_empty()});
+    fn update(&mut self, w: &WebviewWindow) -> Result<()> {
+        let data = serde_json::json!({"state":self.preview.unwrap_or_else(||self.view.phase()),"dual":self.preview.is_none()&&self.view.dual,"quiet":self.settings.quiet,"snow":self.settings.snow,"busy":self.preview.is_some()||!self.view.tasks.is_empty()}).to_string();
+        if self.last_config.as_deref() == Some(data.as_str()) {
+            return Ok(());
+        }
+        self.last_config = Some(data.clone());
         w.eval(format!("window.configure?.({data})"))?;
         Ok(())
     }
@@ -100,6 +107,7 @@ impl Pet {
             eprintln!("SlizmPet present: {} {mode}", self.settings.skin());
         }
         self.gaze = (0, 0);
+        self.last_config = None;
         w.eval(format!(
             "window.present('{}','{mode}')",
             self.settings.skin()
@@ -187,19 +195,29 @@ impl Pet {
             }
             return Ok(());
         }
+        let phase = self.preview.unwrap_or_else(|| self.view.phase());
         if !self.sleeping
             && !self.docked
             && !self.settings.quiet
-            && self.last_gaze.elapsed() >= Duration::from_millis(90)
+            && !matches!(phase, "sleep" | "paused")
+            && frame.width > 0.
+            && frame.height > 0.
+            && self.last_gaze.elapsed() >= Duration::from_millis(50)
         {
             self.last_gaze = Instant::now();
             let x = (p.x - frame.x) / frame.width - 0.5;
-            let y = 0.41 - (p.y - frame.y) / frame.height;
-            let falloff = (1.8 - x.hypot(y)).clamp(0., 1.);
-            let gaze = (
-                ((3. * x).tanh() * falloff * 100.).round() as i32,
-                ((3. * y).tanh() * falloff * 100.).round() as i32,
-            );
+            let idle = phase == "idle";
+            let y = if idle { 0.47 } else { 0.41 } - (p.y - frame.y) / frame.height;
+            let distance = x.hypot(y);
+            let project = |v: f64| {
+                let direction = if idle {
+                    v / distance.max(0.34)
+                } else {
+                    (3. * v).tanh() * (1.8 - distance).clamp(0., 1.)
+                };
+                (direction * 100.).round() as i32
+            };
+            let gaze = (project(x), project(y));
             if gaze != self.gaze {
                 self.gaze = gaze;
                 w.eval(format!("window.look?.({},{})", gaze.0, gaze.1))?;
@@ -289,13 +307,8 @@ fn action(app: &AppHandle, id: &str) -> Result<()> {
     if id == "tasks" {
         return panels::tasks(app);
     }
-    if id == "dismiss" {
-        if window.is_none() || state.lock().unwrap().bubble_count() == 0 {
-            if let Some(w) = app.get_webview_window("bubble") {
-                platform::destroy(&w)?;
-            }
-        }
-        return Ok(());
+    if let Some(gen) = id.strip_prefix("dismiss:").and_then(|s| s.parse::<u64>().ok()) {
+        return panels::dismiss(app, gen);
     }
     if let Some(agent) = id.strip_prefix("agent:") {
         let task = state
@@ -329,6 +342,7 @@ fn action(app: &AppHandle, id: &str) -> Result<()> {
         if let Some(m) = app.get_webview_window("menu") {
             let _ = m.hide();
         }
+        panels::cancel_dismiss();
         if let Some(b) = app.get_webview_window("bubble") {
             platform::destroy(&b)?;
         }
@@ -458,6 +472,11 @@ fn action(app: &AppHandle, id: &str) -> Result<()> {
             || id.starts_with("phase:")
             || (pet.sleeping && id.starts_with("size:")));
     drop(pet);
+    if matches!(id, "logs" | "ag-logs") {
+        if let Some(tx) = app.state::<MonitorWake>().lock().unwrap().as_ref() {
+            let _ = tx.try_send(());
+        }
+    }
     if reopen {
         resume(app)?;
     }
@@ -490,6 +509,7 @@ fn resume(app: &AppHandle) -> Result<()> {
                     pet.sleeping = false;
                     pet.ignoring = true;
                     pet.inside = false;
+                    pet.last_config = None;
                     pet.mask.fill(0);
                     drop(pet);
                     let _ = panels::sync(&h);
@@ -507,6 +527,7 @@ fn resume(app: &AppHandle) -> Result<()> {
         pet.sleeping = false;
         pet.ignoring = true;
         pet.inside = false;
+        pet.last_config = None;
         pet.mask.fill(0);
         #[cfg(target_os = "macos")]
         platform::rest::close();
@@ -554,47 +575,50 @@ fn scene_status(_state: tauri::State<State>, message: String, bones: Option<usiz
 }
 
 fn follow_pointer(app: AppHandle) {
-    thread::spawn(move || loop {
+    thread::spawn(move || {
         let (send, recv) = std::sync::mpsc::sync_channel(1);
-        let handle = app.clone();
-        if app
-            .run_on_main_thread(move || {
-                #[cfg(target_os = "macos")]
-                {
-                    let state = handle.state::<State>();
-                    let pet = state.lock().unwrap();
-                    if pet.sleeping && handle.get_webview_window("pet").is_none() {
-                        platform::rest::tick(&pet.mask);
-                        let _ = send.send(40);
-                        return;
-                    }
-                }
-                let delay = if let Some(w) = handle.get_webview_window("pet") {
-                    let state = handle.state::<State>();
-                    let mut pet = state.lock().unwrap();
-                    if pet.hidden {
-                        250
-                    } else {
-                        if let Err(e) = pet.tick(&w) {
-                            eprintln!("Pointer: {e}");
+        loop {
+            let tx = send.clone();
+            let handle = app.clone();
+            if app
+                .run_on_main_thread(move || {
+                    #[cfg(target_os = "macos")]
+                    {
+                        let state = handle.state::<State>();
+                        let pet = state.lock().unwrap();
+                        if pet.sleeping && handle.get_webview_window("pet").is_none() {
+                            platform::rest::tick(&pet.mask);
+                            let _ = tx.send(40);
+                            return;
                         }
-                        if pet.drag.is_some() || pet.inside {
-                            16
+                    }
+                    let delay = if let Some(w) = handle.get_webview_window("pet") {
+                        let state = handle.state::<State>();
+                        let mut pet = state.lock().unwrap();
+                        if pet.hidden {
+                            250
                         } else {
-                            40
+                            if let Err(e) = pet.tick(&w) {
+                                eprintln!("Pointer: {e}");
+                            }
+                            if pet.drag.is_some() || pet.inside {
+                                16
+                            } else {
+                                40
+                            }
                         }
-                    }
-                } else {
-                    250
-                };
-                let _ = send.send(delay);
-            })
-            .is_err()
-        {
-            break;
+                    } else {
+                        250
+                    };
+                    let _ = tx.send(delay);
+                })
+                .is_err()
+            {
+                break;
+            }
+            let Ok(ms) = recv.recv() else { break };
+            thread::sleep(Duration::from_millis(ms));
         }
-        let Ok(ms) = recv.recv() else { break };
-        thread::sleep(Duration::from_millis(ms));
     });
 }
 
@@ -607,8 +631,8 @@ fn apply_view(app: &AppHandle, view: View, incoming: bool) -> Result<()> {
             .view
             .rows
             .iter()
-            .map(|r| (r.agent, r.count))
-            .ne(view.rows.iter().map(|r| (r.agent, r.count)));
+            .map(|r| (r.agent, r.count, r.phase))
+            .ne(view.rows.iter().map(|r| (r.agent, r.count, r.phase)));
     let new_task = view.tasks.iter().any(|t| {
         !t.ended
             && !pet
@@ -656,6 +680,7 @@ fn monitor(app: AppHandle, dir: std::path::PathBuf) {
         let mut notifications = sound::Notifications::new(pet_core::now());
         let gemini = home.join(".gemini");
         let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        *app.state::<MonitorWake>().lock().unwrap() = Some(tx.clone());
         let mut watcher =
             notify::recommended_watcher(move |result: notify::Result<notify::Event>| {
                 if !matches!(
@@ -750,6 +775,7 @@ fn monitor(app: AppHandle, dir: std::path::PathBuf) {
 fn main() {
     tauri::Builder::default()
         .manage(State::default())
+        .manage(MonitorWake::default())
         .invoke_handler(tauri::generate_handler![
             input,
             hit_mask,
@@ -765,15 +791,16 @@ fn main() {
             platform::setup(app)?;
             let probing = cfg!(feature = "probe")
                 && std::env::args().any(|arg| matches!(arg.as_str(), "--probe" | "--probe-panels"));
-            let menu = {
+            let snapshot = {
                 let state = app.state::<State>();
                 let mut pet = state.lock().unwrap();
                 pet.probing = probing;
                 if !probing {
                     pet.settings = Settings::load(app.handle());
                 }
-                menu::build(app.handle(), &pet)?
+                menu::Snapshot::from_pet(&pet)
             };
+            let menu = menu::build(app.handle(), &snapshot)?;
             let tray = TrayIconBuilder::with_id("main")
                 .tooltip("SlizmPet Preview")
                 .menu(&menu)

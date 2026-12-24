@@ -38,7 +38,7 @@ struct SessionKey: Hashable {
 
 struct SessionActivity: Equatable {
     var key: SessionKey
-    let snapshot: SantaSnapshot
+    var snapshot: SantaSnapshot
     let started: TimeInterval
     let project: String?
     let turn: String?

@@ -1,9 +1,10 @@
 use super::*;
 use pet_core::sessions::Task;
-#[cfg(windows)]
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 static TAIL: Mutex<Option<(f64, bool)>> = Mutex::new(None);
+static DISMISS_GEN: AtomicU64 = AtomicU64::new(0);
+static LEAVING: AtomicBool = AtomicBool::new(false);
 #[cfg(windows)]
 static TASKS_OPENING: AtomicBool = AtomicBool::new(false);
 #[cfg(windows)]
@@ -12,6 +13,25 @@ static MENU_OPENING: AtomicBool = AtomicBool::new(false);
 static MENU_SHOWN_AT: Mutex<Option<Instant>> = Mutex::new(None);
 #[cfg(windows)]
 static BUBBLE_OPENING: AtomicBool = AtomicBool::new(false);
+
+pub fn cancel_dismiss() {
+    LEAVING.store(false, Ordering::SeqCst);
+    DISMISS_GEN.fetch_add(1, Ordering::SeqCst);
+}
+
+pub fn dismiss(app: &AppHandle, gen: u64) -> Result<()> {
+    if DISMISS_GEN.load(Ordering::SeqCst) != gen {
+        return Ok(());
+    }
+    if app.get_webview_window("pet").is_none() || app.state::<State>().lock().unwrap().bubble_count() == 0
+    {
+        LEAVING.store(false, Ordering::SeqCst);
+        if let Some(w) = app.get_webview_window("bubble") {
+            platform::destroy(&w)?;
+        }
+    }
+    Ok(())
+}
 
 fn place_tasks(app: &AppHandle, w: &WebviewWindow) -> Result<()> {
     if let Some(pet) = app.get_webview_window("pet") {
@@ -109,16 +129,20 @@ pub fn sync(app: &AppHandle) -> Result<()> {
     let bubble = app.get_webview_window("bubble");
     let Some(pet) = app.get_webview_window("pet").filter(|_| count > 0) else {
         if let Some(b) = bubble {
-            platform::ignore(&b, true)?;
-            b.eval("document.body.classList.add('leaving')")?;
-            let app = app.clone();
-            thread::spawn(move || {
-                thread::sleep(Duration::from_millis(180));
-                dispatch(&app, "dismiss".into());
-            });
+            if !LEAVING.swap(true, Ordering::SeqCst) {
+                let gen = DISMISS_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+                platform::ignore(&b, true)?;
+                b.eval("document.body.classList.add('leaving')")?;
+                let app = app.clone();
+                thread::spawn(move || {
+                    thread::sleep(Duration::from_millis(180));
+                    dispatch(&app, format!("dismiss:{gen}"));
+                });
+            }
         }
         return Ok(());
     };
+    cancel_dismiss();
     if let Some(b) = bubble {
         follow(&pet, Rect::window(&pet)?, count, true)?;
         platform::ignore(&b, false)?;
@@ -153,6 +177,7 @@ pub fn sync(app: &AppHandle) -> Result<()> {
                 let _ = handle.run_on_main_thread(move || {
                     let count = h.state::<State>().lock().unwrap().bubble_count();
                     if let Some(pet) = h.get_webview_window("pet").filter(|_| count > 0) {
+                        cancel_dismiss();
                         if let Ok(frame) = Rect::window(&pet) {
                             let _ = follow(&pet, frame, count, true);
                         }
@@ -190,14 +215,17 @@ pub fn sync(app: &AppHandle) -> Result<()> {
 
 #[tauri::command]
 pub fn activities(window: WebviewWindow, state: tauri::State<State>) -> serde_json::Value {
-    let pet = state.lock().unwrap();
-    let items = match window.label() {
-        "tasks" => &pet.view.tasks,
-        "bubble" => &pet.view.rows,
-        _ => return serde_json::Value::Null,
+    let (items, quiet, preview, skin) = {
+        let pet = state.lock().unwrap();
+        let items = match window.label() {
+            "tasks" => pet.view.tasks.clone(),
+            "bubble" => pet.view.rows.clone(),
+            _ => return serde_json::Value::Null,
+        };
+        (items, pet.settings.quiet, pet.preview, pet.settings.skin())
     };
     let mut icons = serde_json::Map::new();
-    for t in items {
+    for t in &items {
         if !icons.contains_key(t.agent) {
             icons.insert(
                 t.agent.into(),
@@ -207,7 +235,7 @@ pub fn activities(window: WebviewWindow, state: tauri::State<State>) -> serde_js
     }
     let tail = (*TAIL.lock().unwrap())
         .map(|(x, below)| serde_json::json!({"x":x,"below":below}));
-    serde_json::json!({"items":items,"icons":icons,"quiet":pet.settings.quiet,"preview":pet.preview,"tail":tail})
+    serde_json::json!({"items":items,"icons":icons,"quiet":quiet,"preview":preview,"tail":tail,"skin":skin})
 }
 
 pub fn activate(app: &AppHandle, task: Option<Task>, list: bool) -> Result<&'static str> {

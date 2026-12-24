@@ -1,12 +1,12 @@
 import {createElement, Terminal, CodeXml, Triangle, Command, PlayCircle, Clock, Layers, X,
-  LockKeyhole, MessageCircle, CircleCheck, CircleAlert, Pause, Sparkles, Hand, BookOpen,
+  LockKeyhole, MessageCircleMore, CircleCheck, CircleAlert, CirclePause, Sparkles, Hand, BookOpen,
   Search, Palette, Send, ListChecks, Moon, Coffee, ExternalLink, SquareTerminal} from 'lucide';
 
 const phases={
   idle:[Coffee,'待机'],greeting:[Hand,'收到请求'],thinking:[Sparkles,'思考中'],reading:[BookOpen,'查阅文件'],
   searching:[Search,'检索资料'],coding:[CodeXml,'编辑代码'],drawing:[Palette,'绘制插画'],running:[Terminal,'执行命令'],
-  dispatch:[Send,'分派任务'],checking:[ListChecks,'整理结果'],waiting:[LockKeyhole,'等待授权'],reply:[MessageCircle,'等待回复'],
-  paused:[Pause,'已中断'],oops:[CircleAlert,'出现错误'],celebrate:[CircleCheck,'已完成'],sleep:[Moon,'休眠中'],
+  dispatch:[Send,'分派任务'],checking:[ListChecks,'整理结果'],waiting:[LockKeyhole,'等待授权'],reply:[MessageCircleMore,'等待回复'],
+  paused:[CirclePause,'已中断'],oops:[CircleAlert,'出现错误'],celebrate:[CircleCheck,'已完成'],sleep:[Moon,'休眠中'],
 };
 const symbols={Codex:Command,Antigravity:Triangle,'Codex CLI':SquareTerminal,'agy CLI':SquareTerminal,'预览':PlayCircle};
 const {invoke}=window.__TAURI__.core;
@@ -68,7 +68,8 @@ function render(task,icons){
   if(icons[agent]){const img=new Image();img.alt='';img.src=icons[agent];art.append(img)}
   else art.append(icon(symbols[agent]||Command));
   const status=text('status',title);status.prepend(icon(shape));
-  const name=text('agent',agent);
+  const name=text('agent','');
+  name.append(text('name',agent));
   if(count>1)name.append(text('count',count>99?' 99+':` ×${count}`));
   row.append(art);
   if(tasks){
@@ -98,7 +99,7 @@ function render(task,icons){
 
 window.refresh=async()=>{
   const seq=++revision;
-  const {items,icons,preview,quiet,tail}=await invoke('activities');
+  const {items,icons,preview,quiet,tail,skin}=await invoke('activities');
   if(seq!==revision)return;
   if(!tasks&&tail){tailX=tail.x;below=!!tail.below}
   document.body.classList.toggle('quiet',quiet);
@@ -112,6 +113,8 @@ window.refresh=async()=>{
       att.classList.toggle('calm',waiting===0);
       att.textContent=waiting>0?`${waiting} 个待处理`:'无需操作';
     }
+    const art=document.querySelector('#empty img');
+    if(art&&skin)art.src=`${skin}-idle.png`;
     document.querySelector('#empty').hidden=!!items.length;
     list.hidden=!items.length;
   }
