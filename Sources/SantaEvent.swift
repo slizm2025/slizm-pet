@@ -43,8 +43,8 @@ struct SantaEvent: Codable, Sendable {
 
     static func projectName(_ path: String?) -> String? {
         guard let path, !path.isEmpty else { return nil }
-        let leaf = (path as NSString).lastPathComponent
-        guard !["", "/", ".", ".."].contains(leaf), leaf.rangeOfCharacter(from: .controlCharacters) == nil else { return nil }
+        guard let leaf = path.split(whereSeparator: { $0 == "/" || $0 == "\\" }).last,
+              leaf != ".", leaf != "..", !leaf.hasSuffix(":"), leaf.rangeOfCharacter(from: .controlCharacters) == nil else { return nil }
         return String(leaf.prefix(64))
     }
 

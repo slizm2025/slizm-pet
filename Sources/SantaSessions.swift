@@ -6,7 +6,12 @@ struct SessionNotifications {
     private var last = -Double.infinity
 
     mutating func update(_ sessions: [SessionActivity], now: Double) -> Bool {
-        defer { previous = Dictionary(uniqueKeysWithValues: sessions.map { ($0.key, $0.snapshot.phase) }) }
+        // A transient tool failure must not suppress a subsequent task failure.
+        defer {
+            previous = Dictionary(uniqueKeysWithValues: sessions.compactMap { item in
+                item.snapshot.phase == .oops && !item.ended ? nil : (item.key, item.snapshot.phase)
+            })
+        }
         guard now - last >= 4, sessions.contains(where: { item in
             let snap = item.snapshot
             return snap.updatedAt >= launched && (0...5).contains(now - snap.updatedAt)
@@ -62,10 +67,12 @@ struct SessionActivity: Equatable {
 // Read only appended complete lines; cap catch-up after rotation or long periods offline.
 struct EventTail {
     private var inode: ino_t = 0
+    private var device: dev_t = 0
     private var offset: UInt64 = 0
+    private var observed: UInt64 = 0
     private var skipPartial = false
 
-    mutating func read(_ url: URL, limit: Int, header: ((Data?) -> Void)? = nil, consume: (Data) -> Void) {
+    mutating func read(_ url: URL, limit: Int, rotated: Self? = nil, header: ((Data?) -> Void)? = nil, consume: (Data) -> Void) {
         let fd = open(url.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
         guard fd >= 0 else { return }
         let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
@@ -73,16 +80,30 @@ struct EventTail {
         var info = stat()
         guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { return }
         let size = UInt64(info.st_size)
-        if inode != info.st_ino || size < offset { inode = info.st_ino; offset = 0; skipPartial = false }
+        if inode != info.st_ino || device != info.st_dev {
+            // Continue the old journal after rename, including any unread suffix.
+            if let rotated, rotated.inode == info.st_ino, rotated.device == info.st_dev {
+                self = rotated
+            } else {
+                self = Self()
+                inode = info.st_ino
+                device = info.st_dev
+            }
+        }
+        if size < observed { offset = 0; skipPartial = false }
+        guard size != observed else { return }
+        if size == 0 { observed = 0; return }
         guard size > offset else { return }
         if offset == 0, let header {
             let bytes = try? file.read(upToCount: 65536)
             header(bytes.flatMap { data in data.firstIndex(of: 10).map { data.subdata(in: 0..<$0) } })
         }
-        if size - offset > limit { offset = size - UInt64(limit); skipPartial = true }
+        // Include the preceding byte so a line exactly at the limit is not discarded.
+        if size - offset > limit { offset = size - UInt64(limit) - 1; skipPartial = true }
         do {
             try file.seek(toOffset: offset)
             guard let bytes = try file.read(upToCount: Int(size-offset)) else { return }
+            observed = offset + UInt64(bytes.count)
             var start = 0
             while let end = bytes[start...].firstIndex(of: 10) {
                 if !skipPartial && end > start && end - start <= 65536 { consume(bytes.subdata(in: start..<end)) }

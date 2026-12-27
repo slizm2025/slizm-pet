@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -117,7 +117,7 @@ try {
   await run('codex', {hook_event_name: 'UserPromptSubmit', session_id: 'cli-ephemeral', cwd: '/PRIVATE/Studio', transcript_path: null}, '', {SLIZMPET_CLIENT: 'cli'});
   assert.equal(snapshot('codex').session, 'cli-ephemeral');
   console.log('PASS: filter Codex Desktop ephemeral background threads while preserving CLI');
-  if(rust){
+  {
     const log=join(dir,'codex.json.events');
     writeFileSync(log,' '.repeat(256*1024));
     for(const command of ['Get-Content','Select-String','dir','C:\\bin\\rg.exe']){
@@ -128,6 +128,15 @@ try {
     assert.equal(statSync(`${log}.previous`).size,256*1024);
     assert.doesNotMatch(readFileSync(log,'utf8'),/SECRET|PRIVATE/);
     console.log('PASS: rotation, Windows paths and commands, invalid identifiers');
+    if(!win){
+      const lock=`${log}.lock`,before=readFileSync(log),last=snapshot('codex');
+      rmSync(lock);
+      symlinkSync(log,lock);
+      await run('codex',{hook_event_name:'Stop',session_id:'unlocked'},'');
+      assert.deepEqual(readFileSync(log),before);
+      assert.deepEqual(snapshot('codex'),last);
+      console.log('PASS: no unlocked journal or snapshot writes on lock failure');
+    }
   }
 } finally {
   rmSync(dir, {recursive: true, force: true});

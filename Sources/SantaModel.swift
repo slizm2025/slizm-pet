@@ -139,6 +139,8 @@ struct SantaSnapshot: Equatable {
     var overridePhase: StudioPhase?
     var holdPhase: StudioPhase?
     var holdUntil: TimeInterval = 0
+    var toolPhase: StudioPhase?
+    var toolUntil: TimeInterval = 0
 
     var phase: StudioPhase {
         if let overridePhase { return overridePhase }
@@ -174,6 +176,11 @@ struct SantaSnapshot: Equatable {
 
     func presented(at now: TimeInterval) -> Self {
         var result = self
+        if let toolPhase, now < toolUntil {
+            result.overridePhase = toolPhase
+            result.state = toolPhase.base
+            return result
+        }
         if let holdPhase {
             if now < holdUntil {
                 result.overridePhase = holdPhase
@@ -316,7 +323,8 @@ final class SantaStateStore {
         let home = FileManager.default.homeDirectoryForCurrentUser
         let dir = home.appendingPathComponent(".gemini/santa-pet", isDirectory: true)
         let codex = ProcessInfo.processInfo.environment["CODEX_HOME"].map { URL(fileURLWithPath: $0) } ?? home.appendingPathComponent(".codex")
-        logRoot = file == nil && codexFile == nil ? codex.appendingPathComponent("sessions") : nil
+        let sessionsRoot = ProcessInfo.processInfo.environment["SLIZMPET_SESSIONS"].map { URL(fileURLWithPath: $0) }
+        logRoot = file == nil && codexFile == nil ? (sessionsRoot ?? codex.appendingPathComponent("sessions")) : nil
         logsEnabled = UserDefaults.standard.object(forKey: "slizmpet.logFallback") as? Bool ?? true
         let first = file ?? dir.appendingPathComponent("state.json")
         files = [.antigravity: first, .codex: codexFile ?? (file == nil ? dir.appendingPathComponent("codex.json") : first.appendingPathExtension("codex"))]
@@ -458,9 +466,10 @@ final class SantaStateStore {
         var incoming = false
         for (agent, file) in files {
             var batch: [SantaEvent] = []
-            for suffix in ["events.previous", "events"] {
-                let url = file.appendingPathExtension(suffix)
-                tails[url, default: EventTail()].read(url, limit: 300 * 1024) { data in
+            let journal = file.appendingPathExtension("events")
+            let rotated = tails[journal]
+            for url in [journal.appendingPathExtension("previous"), journal] {
+                tails[url, default: EventTail()].read(url, limit: 300 * 1024, rotated: url == journal ? nil : rotated) { data in
                     if let raw = try? decoder.decode(SantaEvent.self, from: data) { batch.append(raw) }
                 }
             }
@@ -508,12 +517,27 @@ final class SantaStateStore {
         let ending = ["Stop", "Interrupt"].contains(snap.event) || snap.state == .celebrate
         if let old {
             let delta = raw.updatedAt - old.snapshot.updatedAt
-            guard delta > 0 else { return false }
+            guard delta > 0 || (delta == 0 && ending && !old.ended) else { return false }
             if newTurn && !starting && ending { return false }
+            if old.ended && !starting && !ending && !newTurn && turn != nil && old.turn != nil { return false }
             if fromLog && !starting && old.ended && !newTurn { return false }
             if fromLog && !old.fromLog && !newTurn && !ending {
                 if delta < 8 || (old.line.attention && !starting) { return false }
             }
+        }
+        // Show even a very short tool through the first successful result, without
+        // delaying prompts, errors or completion or resetting the checking timer.
+        switch (snap.phase, snap.event) {
+        case (.coding, "PreToolUse"), (.reading, "PreToolUse"), (.running, "PreToolUse"),
+             (.drawing, "PreToolUse"), (.searching, "PreToolUse"), (.dispatch, "PreToolUse"):
+            snap.toolPhase = snap.phase
+            snap.toolUntil = raw.updatedAt + 0.8
+        case (.thinking, "PreInvocation"), (.checking, "PostToolUse"), (.checking, "PostInvocation"):
+            if let old, !newTurn, raw.updatedAt < old.snapshot.toolUntil {
+                snap.toolPhase = old.snapshot.toolPhase
+                snap.toolUntil = old.snapshot.toolUntil
+            }
+        default: break
         }
         let inherited: (StudioPhase, TimeInterval)? = {
             guard let old, !newTurn, !old.ended else { return nil }

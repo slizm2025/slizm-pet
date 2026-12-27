@@ -159,15 +159,54 @@ struct Sessions {
         precondition(monitor.scan(now: date).first?.event == "UserPromptSubmit")
         print("PASS: bounded JSONL tail, partial lines, rotation, privacy")
 
-        var large = try row("session_meta", ["source":"cli", "originator":"codex_cli_rs"])
+        var large = try row("session_meta", ["source":"cli", "originator":"codex_cli_rs", "cwd":"/PRIVATE/Studio"])
         large.append(Data(repeating: 32, count: 300_000)); large.append(10)
         large.append(try row("event_msg", ["type":"task_started"]))
         try large.write(to: url, options: .atomic)
-        precondition(monitor.scan(now: date).first?.client == .cli)
+        let recovered = monitor.scan(now: date).first
+        precondition(recovered?.client == .cli && recovered?.project == "Studio" && recovered?.turn == nil)
         var desktop = try row("session_meta", ["source":"vscode", "originator":"Codex Desktop"])
         desktop.append(try row("event_msg", ["type":"task_started"]))
         try desktop.write(to: url, options: .atomic)
-        precondition(monitor.scan(now: date).first?.client == .desktop)
+        let replacement = monitor.scan(now: date).first
+        precondition(replacement?.client == .desktop && replacement?.project == nil)
+        let changes = """
+        {"timestamp":"\(stamp)","type":"event_msg","payload":{"type":"item_completed","item":{"type":"FileChange","status":"completed","changes":"SECRET"}}}
+        {"timestamp":"\(stamp)","type":"event_msg","payload":{"type":"item_completed","item":{"type":"CommandExecution","status":"failed","command":"SECRET"}}}
+        {"timestamp":"\(stamp)","type":"response_item","payload":{"type":"function_call","name":"shell","arguments":{"cmd":"rg SECRET"}}}
+        """
+        let append = try FileHandle(forWritingTo: url)
+        try append.seekToEnd()
+        try append.write(contentsOf: Data((changes + "\n").utf8))
+        try append.close()
+        let parsed = monitor.scan(now: date)
+        precondition(parsed.map(\.state) == ["coding", "oops", "reading"])
+        let safe = String(decoding: try encoder.encode(parsed), as: UTF8.self)
+        precondition(!safe.contains("SECRET"))
+
+        let burst = SantaStateStore(file: dir.appendingPathComponent("burst"), clock: { now })
+        burst.tick(logs: [event(id,"PreToolUse","coding","编辑代码",-0.03), event(id,"PostToolUse","thinking","整理结果")])
+        precondition(burst.current.phase == .coding && burst.current.state == .coding)
+        now += 0.9
+        burst.tick()
+        precondition(burst.current.phase == .checking)
+        burst.tick(logs: [event(id,"PreToolUse","running","执行命令"), event(id,"Stop","celebrate","本轮结束")])
+        precondition(burst.current.phase == .celebrate)
+        print("PASS: rapid tools, tied terminal timestamps, private completed items and clean rotation")
+
+        var tail = EventTail(), rotated = EventTail(), seen: [String] = []
+        let live = dir.appendingPathComponent("rotation.events"), previous = live.appendingPathExtension("previous")
+        try Data("old\nla".utf8).write(to: live)
+        tail.read(live, limit: 64) { seen.append(String(decoding: $0, as: UTF8.self)) }
+        let handle = try FileHandle(forWritingTo: live)
+        try handle.seekToEnd()
+        try handle.write(contentsOf: Data("te\n".utf8))
+        try handle.close()
+        try fm.moveItem(at: live, to: previous)
+        try Data("new\n".utf8).write(to: live)
+        rotated.read(previous, limit: 64, rotated: tail) { seen.append(String(decoding: $0, as: UTF8.self)) }
+        tail.read(live, limit: 64) { seen.append(String(decoding: $0, as: UTF8.self)) }
+        precondition(seen == ["old", "late", "new"])
 
         let ag = dir.appendingPathComponent("santa-pet/state.json")
         let cx = dir.appendingPathComponent("santa-pet/codex.json")

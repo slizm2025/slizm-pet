@@ -107,6 +107,8 @@ async function start(){
     const w=innerWidth||188,h=innerHeight||188, scale=2.32/min(w,h);
     Object.assign(camera,{left:-w*scale,right:w*scale,top:h*scale,bottom:-h*scale});
     camera.updateProjectionMatrix();renderer.setPixelRatio(min(devicePixelRatio,2));renderer.setSize(w,h,false);
+    // Resizing clears the drawing buffer even when reduced motion is parked.
+    if(window.pet?.dispose===dispose && config.visible && !next)next=requestAnimationFrame(tick);
   }
   resize();addEventListener('resize',resize,{signal});
   scene.add(new T.HemisphereLight(0xfff7ef,0xdac8e8,1.33));
@@ -173,9 +175,9 @@ async function start(){
   function update(opts){
     if(signal.aborted)return;
     if(opts.state && !modes.includes(opts.state))return;
-    if(opts.state && config.state!==opts.state)elapsed=0;
+    if((opts.state && config.state!==opts.state) || (opts.quiet!==undefined && config.quiet!==opts.quiet))elapsed=0;
     if(opts.wave && time-gesture>1.18)gesture=time;
-    if(opts.visible && !config.visible)last=performance.now();
+    if(opts.visible && !config.visible)last=0;
     Object.assign(config,opts);
     if(config.visible && !next)next=requestAnimationFrame(tick);
   }
@@ -356,26 +358,29 @@ async function start(){
       }
     }
     renderer.render(scene,camera);
-    hostBridge?.rendered?.(canvas);
+    hostBridge?.rendered?.(canvas,settled());
   }
+  // Let the mixer and head follow finish, then stop scheduling frames entirely.
+  function settled(){return config.quiet && !automatic && elapsed>=1.2}
   function tick(ms){
     next=0;if(!config.visible)return;
     const calm=!config.drag&&['idle','sleep'].includes(config.state)&&elapsed>1&&time-gesture>1.5;
-    const fps=config.quiet&&elapsed>1?6:calm?(config.state==='sleep'?10:22):40;
-    if(ms-last>=1000/fps-1){animate(min(.2,(ms-last)/1000));last=ms}
+    const fps=calm?(config.state==='sleep'?10:22):40;
+    if(settled() || ms-last>=1000/fps-1){animate(clamp((ms-last)/1000,0,.2));last=ms}
+    if(settled())return;
     if(!next)next=requestAnimationFrame(tick);
   }
   if(!hostBridge){
     document.body.classList.add('preview');
     canvas.onpointerdown=e=>{dragging=[e.clientX,yaw];canvas.setPointerCapture(e.pointerId)};
     canvas.onpointermove=e=>{
-      if(dragging)yaw=clamp(dragging[1]+(e.clientX-dragging[0])*.006,-.43,.67);
+      if(dragging){yaw=clamp(dragging[1]+(e.clientX-dragging[0])*.006,-.43,.67);if(!next)next=requestAnimationFrame(tick)}
       else if(e.pointerType==='mouse')update({x:clamp((e.clientX-innerWidth/2)*3/innerHeight,-1,1),y:clamp((innerHeight*.47-e.clientY)*3/innerHeight,-1,1)});
     };
     canvas.onpointerleave=()=>update({x:0,y:0});
     canvas.onpointerup=e=>{if(dragging&&abs(e.clientX-dragging[0])<4){automatic=false;update({state:modes[(modes.indexOf(config.state)+1)%modes.length]})}dragging=null};
     canvas.onpointercancel=()=>dragging=null;
-    canvas.ondblclick=()=>{automatic=true;yaw=0};
+    canvas.ondblclick=()=>{automatic=true;yaw=0;update({})};
   }
   window.pet={dispose,update:opts=>{automatic=false;update(opts)},status:()=>({...config,iris:iris.toArray(),weights:{...weights},time,yaw,bones:Object.keys(joints).length})};
   animate(0);next=requestAnimationFrame(tick);

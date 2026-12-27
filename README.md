@@ -22,7 +22,9 @@ AppKit 负责窗口和气泡，透明 WebKit 中的 Three.js 渲染本地 GLB。
 
 右键桌宠或点击菜单栏头像，选择「任务面板」。会话按授权、回复、错误、工作、完成、待机和更新时间排序。气泡每个客户端最多一行；多会话显示数量，点击进入列表。面板显示项目目录名、会话尾号、状态、从本轮开始或首次观测起的时长和来源。点击有效 UUID 的 Codex 桌面会话会尝试用 `codex://threads/<id>` 打开；Antigravity 桌面端或缺少可用 ID 的桌面会话只激活对应应用。客户端须已运行。授权、回复仍在原应用操作。
 
-两个独立的 Hook 桥接器在 `~/.gemini/santa-pet/` 原子更新 `state.json` 和 `codex.json`，分别追加 `.events` 文件，每份约 256 KiB 后轮转，仅保留当前与上一份。文件仅本人可读写，包含会话和轮次标识、项目末级目录名、时间与预设事件状态，不记录提示、工具参数、命令或输出。桌宠监听目录变更，约 3 秒补扫一次，兼容旧快照。短步骤可能合并为最后一个动作。未提供会话标识的事件按 Agent 合并。无后续事件时思考 360 秒、工作与待处理 300 秒后过期，任务错误保留 20 秒，完成保留 8 秒。
+两个独立的 Hook 桥接器在 `~/.gemini/santa-pet/` 原子更新 `state.json` 和 `codex.json`，分别追加 `.events` 文件，每份约 256 KiB 后轮转，仅保留当前与上一份。文件仅本人可读写，包含会话和轮次标识、项目末级目录名、时间与预设事件状态，不记录提示、工具参数、命令或输出。桌宠监听目录变更，约 3 秒补扫一次，兼容旧快照。轮转时按文件身份继续读取未消费的完整行。未提供会话标识的事件按 Agent 合并。无后续事件时思考 360 秒、工作与待处理 300 秒后过期，任务错误保留 20 秒，完成保留 8 秒。
+
+读取、编辑、执行等短动作遇到紧随其后的成功回调时，从工具开始计时最多保留 0.8 秒，再显示整理结果。新的工具、授权、回复、错误、完成和中断不排队。Codex 日志兜底也识别 `item_completed` 中的文件变更和命令失败；单次工具失败不当作整轮任务失败。开启「减少动态效果」后，3D 姿势稳定时停止连续绘制，状态或窗口尺寸变化时恢复绘制。
 
 「桌宠设置 → 声音通知」默认开启。macOS 和 Windows 均可在「音效与音量」选择轻柔钢琴（默认）、月光竖琴、木琴双音或花园合奏，时长为 1.26 至 1.60 秒。音量有 25%、50%（默认）、75%、100% 四档，不改变系统音量。调整设置时不会自动播放，点「试听」可预听。选择会自动保存。等待授权、等待回复、任务完成或以错误结束时提醒，4 秒内最多一次。启动前的旧事件、动作预览和普通工具步骤不响。[音效来源](Art/Sounds/README.md)
 
@@ -68,6 +70,7 @@ npm run scene  # 生成离线 HTML、build/tauri/ 前端与 Windows 图标
 npm test
 npm run test:hooks  # 隔离目录，20 路并发、权限、轮转、客户端、Windows 路径
 cargo test --workspace --locked
+cargo test --release --locked -p pet-core --features monitor --test rotation -- --ignored --nocapture  # 101 次轮转，输出首轮轮询 p50/p95
 cargo clippy --workspace --all-targets --locked --features probe -- -D warnings
 cargo run --locked -p pet-app --features probe -- --probe-panels
 swift Tests/SpikeMemory.swift  # macOS，单独运行，不要同时启动其他 WebKit 应用

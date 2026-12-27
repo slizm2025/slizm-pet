@@ -57,6 +57,26 @@ impl View {
     pub fn phase(&self) -> &'static str {
         self.tasks.first().map_or("idle", |t| t.phase)
     }
+
+    // Live clocks run in the panel. Only terminal clocks display updated_at.
+    // Compare in order so a change of primary task still reaches the UI.
+    pub fn same_presentation(&self, other: &Self) -> bool {
+        let same = |a: &[Task], b: &[Task]| {
+            a.len() == b.len()
+                && a.iter().zip(b).all(|(a, b)| {
+                    a.agent == b.agent
+                        && a.id == b.id
+                        && a.phase == b.phase
+                        && a.project == b.project
+                        && a.started == b.started
+                        && a.from_log == b.from_log
+                        && a.count == b.count
+                        && a.ended == b.ended
+                        && (!a.ended || a.updated_at == b.updated_at)
+                })
+        };
+        self.dual == other.dual && same(&self.tasks, &other.tasks) && same(&self.rows, &other.rows)
+    }
 }
 
 struct Record {
@@ -65,6 +85,7 @@ struct Record {
     unknown: bool,
     lifetime: f64,
     hold: Option<(&'static str, f64)>,
+    tool: Option<(&'static str, f64)>,
 }
 
 fn active_hold(r: &Record, at: f64) -> Option<(&'static str, f64)> {
@@ -176,7 +197,12 @@ impl Store {
         let end = matches!(e.event.as_str(), "Stop" | "Interrupt") || phase == "celebrate";
         if let Some(r) = old {
             let delta = e.updated_at - r.task.updated_at;
-            if delta <= 0. || new_turn && end {
+            // Millisecond log timestamps can tie. A terminal row wins over work,
+            // but never over a different turn or an already accepted terminal.
+            if delta < 0. || (delta == 0. && (!end || r.task.ended)) || new_turn && end {
+                return false;
+            }
+            if r.task.ended && !start && !end && !new_turn && turn.is_some() && r.turn.is_some() {
                 return false;
             }
             if from_log && !new_turn {
@@ -194,6 +220,21 @@ impl Store {
         let inherited = old
             .filter(|r| !new_turn && !r.task.ended)
             .and_then(|r| active_hold(r, e.updated_at));
+        // Keep sub-frame tool actions visible through rapid successful follow-ups.
+        // Never extend the deadline or delay an error, prompt or terminal event.
+        let tool = match (phase, e.event.as_str()) {
+            (
+                "coding" | "reading" | "running" | "drawing" | "searching" | "dispatch",
+                "PreToolUse",
+            ) => Some((phase, e.updated_at + 0.8)),
+            ("checking", "PostToolUse" | "PostInvocation") | ("thinking", "PreInvocation")
+                if !new_turn =>
+            {
+                old.and_then(|r| r.tool)
+                    .filter(|(_, until)| e.updated_at < *until)
+            }
+            _ => None,
+        };
         let (stored_phase, hold) = match (phase, e.event.as_str()) {
             ("greeting", _) => ("thinking", Some(("greeting", e.updated_at + 1.7))),
             ("thinking", "PreInvocation") if inherited.is_some() => ("thinking", inherited),
@@ -229,6 +270,7 @@ impl Store {
             unknown: e.client.is_none() && old.is_none_or(|r| r.unknown),
             lifetime,
             hold,
+            tool,
         };
         self.records.insert(key, record);
         age < lifetime
@@ -245,6 +287,12 @@ impl Store {
                     return None;
                 }
                 let mut t = r.task.clone();
+                if let Some((phase, until)) = r.tool {
+                    if now < until {
+                        t.phase = phase;
+                        return Some(t);
+                    }
+                }
                 if let Some((phase, until)) = r.hold {
                     if now < until {
                         t.phase = phase;

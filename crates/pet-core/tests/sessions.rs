@@ -59,6 +59,95 @@ fn event(id: &str, event: &str, state: &str, at: f64) -> Event {
 }
 
 #[test]
+fn presentation_skips_only_invisible_heartbeats() {
+    let mut s = Store::default();
+    s.accept(Codex, event(ID, "PreToolUse", "coding", 10.), false, 10.);
+    let before = s.view(10.);
+    s.accept(Codex, event(ID, "PreToolUse", "coding", 11.), false, 11.);
+    assert!(before.same_presentation(&s.view(11.)));
+    s.accept(Codex, event(ID, "PreToolUse", "coding", 20.), true, 20.);
+    assert!(!before.same_presentation(&s.view(20.)));
+    s.accept(Codex, event(ID, "Stop", "celebrate", 21.), false, 21.);
+    let done = s.view(21.);
+    assert!(!done.same_presentation(&s.view(24.)));
+    s.accept(Codex, event(ID, "Stop", "celebrate", 25.), false, 25.);
+    assert!(!done.same_presentation(&s.view(25.)));
+}
+
+#[test]
+fn rapid_tools_never_mask_attention_or_terminals() {
+    for product in [Codex, Antigravity] {
+        let mut s = Store::default();
+        for (ev, state, at) in [
+            ("PreToolUse", "coding", 10.),
+            ("PostToolUse", "thinking", 10.028),
+            ("PostInvocation", "thinking", 10.040),
+            ("PreInvocation", "thinking", 10.060),
+        ] {
+            assert!(s.accept(product, event(ID, ev, state, at), false, at));
+        }
+        assert_eq!(s.view(10.7).phase(), "coding");
+        assert_eq!(s.view(10.81).phase(), "checking");
+        assert_eq!(s.view(13.1).phase(), "thinking");
+        s.accept(product, event(ID, "PreToolUse", "reading", 14.), false, 14.);
+        s.accept(
+            product,
+            event(ID, "PermissionRequest", "idle", 14.01),
+            false,
+            14.01,
+        );
+        assert_eq!(s.view(14.02).phase(), "waiting");
+        s.accept(product, event(ID, "PreToolUse", "running", 15.), false, 15.);
+        s.accept(
+            product,
+            event(ID, "PostToolUse", "oops", 15.01),
+            false,
+            15.01,
+        );
+        assert_eq!(s.view(15.01).phase(), "oops");
+        assert!(s.accept(product, event(ID, "Interrupt", "idle", 15.01), false, 15.01));
+        assert!(!s.accept(
+            product,
+            event(ID, "PostToolUse", "thinking", 15.02),
+            false,
+            15.02
+        ));
+        assert_eq!(s.view(15.03).phase(), "paused");
+    }
+}
+
+#[test]
+fn completed_items_are_bounded_and_private() {
+    let dir = tempfile::tempdir().unwrap();
+    let date = chrono::Local::now();
+    let folder = dir.path().join(date.format("%Y/%m/%d").to_string());
+    fs::create_dir_all(&folder).unwrap();
+    let path = folder.join(format!("rollout-{ID}.jsonl"));
+    let mut logs = Logs::default();
+    let mut file = fs::File::create(&path).unwrap();
+    for (kind, status, expected) in [
+        ("FileChange", "completed", Some("coding")),
+        ("CommandExecution", "failed", Some("oops")),
+        ("FileChange", "failed", Some("oops")),
+        ("AgentMessage", "completed", None),
+        ("CommandExecution", "completed", None),
+    ] {
+        writeln!(
+            file,
+            "{}",
+            json!({"type":"event_msg", "timestamp":date.to_rfc3339(),
+            "payload":{"type":"item_completed", "item":{"type":kind, "status":status,
+                "command":"SECRET", "changes":{"/PRIVATE/path":"SECRET"}}}})
+        )
+        .unwrap();
+        let batch = logs.scan(dir.path(), pet_core::now());
+        assert_eq!(batch.first().map(|e| e.state.as_str()), expected);
+        let wire = serde_json::to_string(&batch).unwrap();
+        assert!(!wire.contains("SECRET") && !wire.contains("PRIVATE"));
+    }
+}
+
+#[test]
 fn grouping_priority_and_stale_log_rejection() {
     let mut s = Store::default();
     for e in [
@@ -547,14 +636,26 @@ fn all_16_phases_reachability_and_transcript_typed_steps() {
     let cases = [
         ("idle", "idle", "", "", false),
         ("greeting", "thinking", "SessionStart", "新任务开始啦", true),
-        ("thinking", "thinking", "PreInvocation", "认真思考中...", true),
+        (
+            "thinking",
+            "thinking",
+            "PreInvocation",
+            "认真思考中...",
+            true,
+        ),
         ("reading", "reading", "PreToolUse", "翻阅文件", true),
         ("searching", "reading", "PreToolUse", "联网查阅", true),
         ("coding", "coding", "PreToolUse", "打包代码礼物", true),
         ("drawing", "coding", "PreToolUse", "绘制插画中", true),
         ("running", "running", "PreToolUse", "执行终端命令", true),
         ("dispatch", "running", "PreToolUse", "派发小精灵", true),
-        ("checking", "thinking", "PostToolUse", "步骤完成，继续~", true),
+        (
+            "checking",
+            "thinking",
+            "PostToolUse",
+            "步骤完成，继续~",
+            true,
+        ),
         ("waiting", "idle", "PermissionRequest", "等待授权", true),
         ("reply", "idle", "PreToolUse", "等你回复哦", true),
         ("paused", "idle", "Interrupt", "已中断", true),
@@ -687,7 +788,10 @@ fn log_accurate_command_subagent_and_nonfatal_error_mapping() {
         codex_tool("exec_command", "pgrep -x SlizmPet"),
         ("reading", "查阅文件")
     );
-    assert_eq!(codex_tool("automation_update", ""), ("coding", "安排定时任务"));
+    assert_eq!(
+        codex_tool("automation_update", ""),
+        ("coding", "安排定时任务")
+    );
 
     // Verify AG transcript: non-fatal ERROR_MESSAGE does not freeze turn; parallel tool_calls skip update_focus;
     // invoke_subagent(image-generator) -> drawing; run_command(git diff) -> reading.

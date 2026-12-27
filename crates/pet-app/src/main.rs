@@ -86,8 +86,8 @@ impl Pet {
         if self.last_config.as_deref() == Some(data.as_str()) {
             return Ok(());
         }
-        self.last_config = Some(data.clone());
         w.eval(format!("window.configure?.({data})"))?;
+        self.last_config = Some(data);
         Ok(())
     }
 
@@ -625,6 +625,10 @@ fn follow_pointer(app: AppHandle) {
 fn apply_view(app: &AppHandle, view: View, incoming: bool) -> Result<()> {
     let state = app.state::<State>();
     let mut pet = state.lock().unwrap();
+    if !(incoming && (pet.preview.is_some() || pet.sleeping)) && pet.view.same_presentation(&view) {
+        pet.view = view;
+        return Ok(());
+    }
     let menu_changed = (pet.preview.is_some() && incoming)
         || pet.view.tasks.len() != view.tasks.len()
         || pet

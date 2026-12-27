@@ -90,9 +90,22 @@ try{
   await page.goto(new URL('../build/Fortune.html',import.meta.url).href);
   await page.waitForFunction(()=>messages.length);
   assert.deepEqual(await page.evaluate(()=>[messages,document.body.className]),[[tauri?'tauri:ready':'swift:ready'],'']);
+  await page.evaluate(()=>pet.update({quiet:true,state:'coding'}));
+  await page.waitForFunction(()=>pet.status().weights.coding>.99999);
+  await page.waitForTimeout(800);
+  const parked=await page.evaluate(()=>pet.status().time);
+  await page.waitForTimeout(450);
+  assert.equal(await page.evaluate(()=>pet.status().time),parked);
+  await page.setViewportSize({width:212,height:212});
+  await page.waitForFunction(t=>pet.status().time>t,parked);
+  inspect(await page.screenshot({omitBackground:true}));
+  await page.evaluate(()=>pet.update({state:'waiting'}));
+  await page.waitForFunction(()=>pet.status().weights.waiting>.995);
+  await page.evaluate(()=>pet.update({quiet:false,state:'idle'}));
+  await page.waitForFunction(()=>pet.status().weights.idle>.995);
   await page.close();
  }
- console.log('PASS native host priority and WebGL disposal');
+ console.log('PASS native host priority, reduced-motion parking, resize, wake and WebGL disposal');
  const shell=await browser.newPage({viewport:{width:188,height:188}});
  const errors=[];
  shell.on('pageerror',err=>errors.push(err.message));

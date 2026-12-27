@@ -66,8 +66,8 @@ fn quiet_start_and_coalesced_alerts() {
     assert!(step("Stop", "celebrate", 18.));
     assert!(!step("Stop", "oops", 19.));
     assert!(!step("PostToolUse", "oops", 25.));
-    assert!(!step("PreToolUse", "running", 26.));
     assert!(step("Stop", "oops", 27.));
+    assert!(!step("Stop", "oops", 32.));
 }
 
 pub struct Notifications {
@@ -91,10 +91,12 @@ impl Notifications {
                 && (0.0..=5.).contains(&(now - t.updated_at))
                 && (matches!(t.phase, "waiting" | "reply" | "celebrate")
                     || (t.phase == "oops" && t.ended))
-                && !previous
-                    .tasks
-                    .iter()
-                    .any(|old| old.id == t.id && old.agent == t.agent && old.phase == t.phase)
+                && !previous.tasks.iter().any(|old| {
+                    old.id == t.id
+                        && old.agent == t.agent
+                        && old.phase == t.phase
+                        && old.ended == t.ended
+                })
         });
         if play {
             self.last = now;

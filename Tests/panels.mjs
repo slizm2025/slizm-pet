@@ -40,6 +40,19 @@ try{
     }
     await page.getByText('agy CLI',{exact:true}).click();
     assert.deepEqual(await page.evaluate(()=>clicks),[{agent:'agy CLI',id:items[1].id}]);
+    assert(await page.evaluate(async()=>{
+      const list=document.querySelector('main'),old=Array.from(list.children);
+      old[1].focus();
+      for(let i=0;i<100;i++){
+        data.items[0].updatedAt+=.03;
+        await refresh();
+      }
+      if(old.some((node,i)=>node!==list.children[i]))return false;
+      data.items.reverse();await refresh();
+      if(list.children[2]!==old[1]||document.activeElement!==old[1])return false;
+      data.items.reverse();await refresh();
+      return document.activeElement===old[1];
+    }));
     if(type==='tasks'){
       assert.equal(await page.locator('#attention').textContent(),'2 个待处理');
       assert.equal(await page.locator('.time').last().textContent(),'01:20');

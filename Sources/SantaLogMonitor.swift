@@ -1,6 +1,6 @@
 import Foundation
 
-// Parsing runs on a private serial queue. Decode only lifecycle metadata, never messages or arguments.
+// Parsing runs on a private serial queue. Classify commands in memory only.
 final class SessionLogMonitor {
     private static func unquoteArg(_ raw: String?) -> String {
         guard let raw else { return "" }
@@ -70,30 +70,35 @@ final class SessionLogMonitor {
     }
     private struct Row: Decodable {
         struct Payload: Decodable {
+            struct CompletedItem: Decodable { let type: String; let status: String? }
+            struct Shell: Decodable { let cmd, command: String? }
             var type: String?
             var name: String?
             var role: String?
             var phase: String?
-            var arguments: String?
+            var item: CompletedItem?
+            var command = ""
             var turn_id: String?
             var cwd: String?
-            enum CodingKeys: String, CodingKey { case type, name, role, phase, arguments, turn_id, cwd }
+            enum CodingKeys: String, CodingKey { case type, name, role, phase, arguments, turn_id, cwd, item }
             init(from decoder: Decoder) throws {
                 let c = try decoder.container(keyedBy: CodingKeys.self)
                 type = try? c.decode(String.self, forKey: .type)
                 name = try? c.decode(String.self, forKey: .name)
                 role = try? c.decode(String.self, forKey: .role)
                 phase = try? c.decode(String.self, forKey: .phase)
-                arguments = try? c.decode(String.self, forKey: .arguments)
+                item = try? c.decode(CompletedItem.self, forKey: .item)
                 turn_id = try? c.decode(String.self, forKey: .turn_id)
                 cwd = try? c.decode(String.self, forKey: .cwd)
-            }
-            var command: String {
                 guard let name = name?.lowercased(),
-                      ["bash", "exec_command", "shell", "powershell", "cmd"].contains(name),
-                      let arguments, let data = arguments.data(using: .utf8),
-                      let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return "" }
-                return (obj["cmd"] as? String) ?? (obj["command"] as? String) ?? ""
+                      ["bash", "exec_command", "shell", "powershell", "cmd"].contains(name) else { return }
+                let shell: Shell?
+                if let raw = try? c.decode(String.self, forKey: .arguments) {
+                    shell = try? JSONDecoder().decode(Shell.self, from: Data(raw.utf8))
+                } else {
+                    shell = try? c.decode(Shell.self, forKey: .arguments)
+                }
+                command = shell?.cmd ?? shell?.command ?? ""
             }
         }
         let timestamp: String
@@ -105,6 +110,12 @@ final class SessionLogMonitor {
             case ("event_msg", "task_started"), ("event_msg", "turn_started"): return ("thinking", "思考中", "UserPromptSubmit")
             case ("event_msg", "task_complete"), ("event_msg", "turn_complete"): return ("celebrate", "本轮结束", "Stop")
             case ("event_msg", "turn_aborted"): return ("idle", "已中断", "Interrupt")
+            case ("event_msg", "item_completed"):
+                switch (payload.item?.type, payload.item?.status) {
+                case ("FileChange", "completed"): return ("coding", "编辑代码", "PreToolUse")
+                case ("FileChange", "failed"), ("CommandExecution", "failed"): return ("oops", "工具出错", "ToolError")
+                default: return nil
+                }
             case ("response_item", "reasoning"): return ("thinking", "思考中", "PreInvocation")
             case ("response_item", "message") where payload.role == "assistant" && payload.phase == "commentary":
                 return ("thinking", "思考中", "PreInvocation")
@@ -126,7 +137,7 @@ final class SessionLogMonitor {
         var client: PetClient?
     }
     private struct Header: Decodable {
-        struct Metadata: Decodable { let source: String?; let originator: String? }
+        struct Metadata: Decodable { let source: String?; let originator: String?; let cwd: String? }
         let type: String
         let payload: Metadata
     }
@@ -213,15 +224,17 @@ final class SessionLogMonitor {
         for (url, _) in candidates.sorted(by: { $0.1 > $1.1 }).prefix(24) {
             let id = String(url.deletingPathExtension().lastPathComponent.suffix(36)).lowercased()
             guard UUID(uuidString: id) != nil else { continue }
-            let initial = cursors[url] == nil
+            var initial = false
             var cursor = cursors[url] ?? Cursor()
             var batch: [SantaEvent] = []
             // The initial tail often starts long after session_meta. Recheck on rotation.
-            var client = cursor.client
-            cursor.tail.read(url, limit: 256 * 1024, header: { [decoder] bytes in
-                client = nil
+            var tail = cursor.tail
+            tail.read(url, limit: 256 * 1024, header: { [decoder] bytes in
+                initial = true
+                cursor = Cursor()
                 guard let bytes, let row = try? decoder.decode(Header.self, from: bytes), row.type == "session_meta" else { return }
-                client = PetClient.codex(source: row.payload.source, originator: row.payload.originator)
+                cursor.client = PetClient.codex(source: row.payload.source, originator: row.payload.originator)
+                cursor.project = SantaEvent.projectName(row.payload.cwd)
             }) { data in
                 guard let row = try? decoder.decode(Row.self, from: data) else { return }
                 if row.type == "turn_context" || row.type == "session_meta" {
@@ -232,10 +245,11 @@ final class SessionLogMonitor {
                       let time = iso.date(from: row.timestamp) ?? seconds.date(from: row.timestamp),
                       (-5...360).contains(now.timeIntervalSince(time)) else { return }
                 cursor.turn = SantaEvent.identifier(row.payload.turn_id) ?? cursor.turn
+                if initial { batch.removeAll(keepingCapacity: true) }
                 batch.append(SantaEvent(state: state, label: label, event: name, updatedAt: time.timeIntervalSince1970,
-                                        session: id, project: cursor.project, turn: cursor.turn, client: client))
+                                        session: id, project: cursor.project, turn: cursor.turn, client: cursor.client))
             }
-            cursor.client = client
+            cursor.tail = tail
             next[url] = cursor
             if initial, var latest = batch.last {
                 // Recover only the latest state. Expired terminal events clear stale work in the store.

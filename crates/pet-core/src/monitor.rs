@@ -50,10 +50,11 @@ fn file_id(file: &File) -> io::Result<(FileId, u64)> {
     ))
 }
 
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 struct Tail {
     file: Option<FileId>,
     offset: u64,
+    observed: u64,
 }
 
 impl Tail {
@@ -64,15 +65,28 @@ impl Tail {
         path: &Path,
         limit: u64,
         header: bool,
+        rotated: Option<Self>,
     ) -> io::Result<(Option<Vec<u8>>, Vec<u8>)> {
         let mut f = regular(path, OpenOptions::new().read(true))?;
         let (id, size) = file_id(&f)?;
-        let reset = self.file != Some(id) || size < self.offset;
+        // A rename preserves file identity. Resume at the last complete line,
+        // including any bytes appended between the last poll and rotation.
+        if let Some(previous) = rotated.filter(|t| t.file == Some(id) && self.file != Some(id)) {
+            *self = previous;
+        }
+        if self.file == Some(id) && self.observed == size {
+            return Ok((None, vec![]));
+        }
+        let reset = self.file != Some(id) || size < self.observed;
         let offset = if reset { 0 } else { self.offset };
         let first = if offset == 0 && header {
+            // Small rollouts already contain session_meta in the returned lines.
             let mut buf = vec![];
-            f.by_ref().take(size.min(65536)).read_to_end(&mut buf)?;
-            buf.truncate(buf.iter().position(|b| *b == b'\n').unwrap_or(0));
+            if size > limit {
+                buf.resize(65536, 0);
+                f.read_exact(&mut buf)?;
+                buf.truncate(buf.iter().position(|b| *b == b'\n').unwrap_or(0));
+            }
             Some(buf)
         } else {
             None
@@ -82,8 +96,8 @@ impl Tail {
         if size > start {
             let skip = start > offset;
             f.seek(SeekFrom::Start(start - u64::from(skip)))?;
-            f.take(size - start + u64::from(skip))
-                .read_to_end(&mut bytes)?;
+            bytes.resize((size - start + u64::from(skip)) as usize, 0);
+            f.read_exact(&mut bytes)?;
             let mut found_newline = !skip;
             if skip {
                 if let Some(i) = bytes.iter().position(|b| *b == b'\n') {
@@ -106,8 +120,32 @@ impl Tail {
             self.offset = offset;
         }
         self.file = Some(id);
+        self.observed = size;
         Ok((first, bytes))
     }
+}
+
+#[test]
+fn rotation_reads_only_the_unconsumed_suffix() {
+    use std::io::Write;
+    let tmp = tempfile::tempdir().unwrap();
+    let current = tmp.path().join("codex.json.events");
+    let previous = tmp.path().join("codex.json.events.previous");
+    let mut tail = Tail::default();
+    let mut rotated = Tail::default();
+    let mut file = File::create(&current).unwrap();
+    file.write_all(b"event\n".repeat(1214).as_slice()).unwrap();
+    file.write_all(b"la").unwrap();
+    let read = |t: &mut Tail, path: &Path, prior| t.read(path, 300 * 1024, false, prior).unwrap().1;
+    assert_eq!(read(&mut tail, &current, None).len(), 1214 * 6);
+    assert!(read(&mut tail, &current, None).is_empty());
+    file.write_all(b"te\n").unwrap();
+    drop(file);
+    fs::rename(&current, &previous).unwrap();
+    fs::write(&current, "new\n").unwrap();
+    assert_eq!(read(&mut rotated, &previous, Some(tail)), b"late\n");
+    assert_eq!(read(&mut tail, &current, None), b"new\n");
+    assert!(read(&mut rotated, &previous, Some(tail)).is_empty());
 }
 
 #[derive(Deserialize)]
@@ -125,6 +163,7 @@ struct Payload {
     cwd: Option<String>,
     turn_id: Option<String>,
     name: Option<String>,
+    item: Option<CompletedItem>,
     role: Option<String>,
     phase: Option<String>,
     #[serde(default)]
@@ -132,6 +171,27 @@ struct Payload {
     originator: Option<String>,
     #[serde(default, deserialize_with = "optional_source")]
     source: Option<String>,
+}
+
+// Codex Desktop emits these independently of function_call/output. Never
+// deserialize changes, command text, stdout or stderr from completed items.
+#[derive(Deserialize)]
+struct CompletedItem {
+    #[serde(rename = "type")]
+    kind: String,
+    status: Option<String>,
+}
+
+impl CompletedItem {
+    fn activity(&self) -> Option<(&'static str, &'static str, &'static str)> {
+        match (self.kind.as_str(), self.status.as_deref()) {
+            ("FileChange", Some("completed")) => Some(("coding", "编辑代码", "PreToolUse")),
+            ("CommandExecution" | "FileChange", Some("failed")) => {
+                Some(("oops", "工具出错", "ToolError"))
+            }
+            _ => None,
+        }
+    }
 }
 
 fn optional_source<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
@@ -166,7 +226,7 @@ impl Cursor {
     }
 
     fn scan(&mut self, path: &Path, id: &str, now: f64) -> io::Result<Vec<Event>> {
-        let (header, bytes) = self.tail.read(path, 256 * 1024, true)?;
+        let (header, bytes) = self.tail.read(path, 256 * 1024, true, None)?;
         let initial = header.is_some();
         if let Some(header) = header {
             self.project = None;
@@ -197,6 +257,13 @@ impl Cursor {
                         ("celebrate", "本轮结束", "Stop")
                     }
                     ("event_msg", "turn_aborted") => ("idle", "已中断", "Interrupt"),
+                    ("event_msg", "item_completed") => {
+                        let Some(activity) = p.item.as_ref().and_then(CompletedItem::activity)
+                        else {
+                            continue;
+                        };
+                        activity
+                    }
                     ("response_item", "reasoning") => ("thinking", "思考中", "PreInvocation"),
                     ("response_item", "message")
                         if p.role.as_deref() == Some("assistant")
@@ -369,7 +436,7 @@ impl Monitor {
         let mut incoming = false;
         for (_, path, id, client) in candidates.into_iter().take(24) {
             let mut tail = self.ag.remove(&path).unwrap_or_default();
-            if let Ok((_, bytes)) = tail.read(&path, 256 * 1024, false) {
+            if let Ok((_, bytes)) = tail.read(&path, 256 * 1024, false, None) {
                 for line in bytes.split(|b| *b == b'\n').filter(|l| !l.is_empty()) {
                     if let Some(event) = ag_event(line, id, client) {
                         incoming |= self.store.accept(Product::Antigravity, event, true, now);
@@ -386,14 +453,18 @@ impl Monitor {
         for product in [Product::Antigravity, Product::Codex] {
             let path = dir.join(product.snapshot());
             let mut batch = vec![];
-            for suffix in ["json.events.previous", "json.events"] {
-                let file = path.with_extension(suffix);
-                if let Ok((_, bytes)) =
-                    self.tails
-                        .entry(file.clone())
-                        .or_default()
-                        .read(&file, 300 * 1024, false)
-                {
+            let journal = path.with_extension("json.events");
+            let rotated = self.tails.get(&journal).copied();
+            for (file, prior) in [
+                (path.with_extension("json.events.previous"), rotated),
+                (journal, None),
+            ] {
+                if let Ok((_, bytes)) = self.tails.entry(file.clone()).or_default().read(
+                    &file,
+                    300 * 1024,
+                    false,
+                    prior,
+                ) {
                     if bytes.is_empty() {
                         continue;
                     }
@@ -559,28 +630,14 @@ fn ag_event(line: &[u8], id: uuid::Uuid, client: Client) -> Option<Event> {
             }
         }
         (
-            "GENERIC"
-            | "VIEW_FILE"
-            | "GREP_SEARCH"
-            | "LIST_DIRECTORY"
-            | "CODE_ACTION"
-            | "INVOKE_SUBAGENT"
-            | "RUN_COMMAND"
-            | "FIND_BY_NAME"
-            | "SEARCH_WEB"
+            "GENERIC" | "VIEW_FILE" | "GREP_SEARCH" | "LIST_DIRECTORY" | "CODE_ACTION"
+            | "INVOKE_SUBAGENT" | "RUN_COMMAND" | "FIND_BY_NAME" | "SEARCH_WEB"
             | "BROWSER_SUBAGENT",
             "DONE",
         ) => ("thinking", "整理结果", "PostToolUse"),
         (
-            "GENERIC"
-            | "VIEW_FILE"
-            | "GREP_SEARCH"
-            | "LIST_DIRECTORY"
-            | "CODE_ACTION"
-            | "INVOKE_SUBAGENT"
-            | "RUN_COMMAND"
-            | "FIND_BY_NAME"
-            | "SEARCH_WEB"
+            "GENERIC" | "VIEW_FILE" | "GREP_SEARCH" | "LIST_DIRECTORY" | "CODE_ACTION"
+            | "INVOKE_SUBAGENT" | "RUN_COMMAND" | "FIND_BY_NAME" | "SEARCH_WEB"
             | "BROWSER_SUBAGENT",
             "ERROR",
         ) => ("oops", "工具出错", "ToolError"),

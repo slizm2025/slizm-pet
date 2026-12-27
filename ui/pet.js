@@ -81,8 +81,8 @@ window.present=(skin,state)=>{
   document.body.append(canvas);
   lastMask=-Infinity;
   dispose=mount(canvas,skin==='fortune',{
-    rendered(source){
-      if(lastMask===-Infinity||(tracking&&!dragging&&performance.now()-lastMask>=120))sendMask(source);
+    rendered(source,settled){
+      if(settled||lastMask===-Infinity||(tracking&&!dragging&&performance.now()-lastMask>=120))sendMask(source);
     },
     postMessage(message){
       if(message!=='ready'){
