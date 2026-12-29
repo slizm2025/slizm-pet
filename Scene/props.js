@@ -8,9 +8,12 @@ export function props(root,head,FORTUNE){
   // Keep shared prop materials and sphere geometry scoped per scene so release() disposes them cleanly.
   const paints=new Map();
   const sphere=new T.SphereGeometry(1,24,14);
-  function mesh(parent,geo,color,x,y,z){
+  function paint(color){
     if(!paints.has(color)) paints.set(color,new T.MeshStandardMaterial({color,roughness:color===gold?.34:.65,metalness:color===gold?.28:0}));
-    const m=new T.Mesh(geo,paints.get(color));
+    return paints.get(color);
+  }
+  function mesh(parent,geo,color,x,y,z){
+    const m=new T.Mesh(geo,paint(color));
     m.position.set(x,y,z); parent.add(m); return m;
   }
   function box(p,c,x,y,z,w,h,d,r=.025){
@@ -135,7 +138,31 @@ export function props(root,head,FORTUNE){
   ball(sweat,0x48c8fb,0,0,0,.098,.115,.082);
   cylinder(sweat,0x48c8fb,0,.11,0,.004,.092,.16);
   const snow=group();
-  const flakes=Array.from({length:19},(_,i)=>FORTUNE?ball(snow,i%3?0xffaeaf:gold,0,0,0,.026,.052,.013):ball(snow,0xf2fcff,0,0,0,.015+(i%3)*.008));
+  // Tiny particles use one dynamic instance buffer per finish. Their positions
+  // change every frame, so a bounding sphere from the first frame is invalid.
+  const particle=new T.SphereGeometry(1,12,8);
+  const transform=new T.Object3D();
+  const batches=(FORTUNE?[gold,0xffaeaf]:[0xf2fcff]).map(color=>{
+    const indices=Array.from({length:19},(_,i)=>i).filter(i=>!FORTUNE||(i%3?0xffaeaf:gold)===color);
+    const batch=new T.InstancedMesh(particle,paint(color),indices.length);
+    batch.frustumCulled=false;
+    batch.instanceMatrix.setUsage(T.DynamicDrawUsage);
+    snow.add(batch);
+    return {batch,indices};
+  });
+  function drift(t){
+    for(const {batch,indices} of batches){
+      indices.forEach((i,j)=>{
+        transform.position.set(1.83*Math.sin(39*i+.16*t),3.94-((i*1.51+t*(.21+.05*(i%4)))%4.1),FORTUNE||i%4?-1:1.5);
+        transform.rotation.set(t*.92+i,0,t*1.25+i);
+        if(FORTUNE)transform.scale.set(.026,.052,.013);
+        else transform.scale.setScalar(.015+(i%3)*.008);
+        transform.updateMatrix();
+        batch.setMatrixAt(j,transform.matrix);
+      });
+      batch.instanceMatrix.needsUpdate=true;
+    }
+  }
   const ground=group();
   if(FORTUNE){
     const profile=[[.01,-.09],[.86,-.09],[.927,-.075],[.97,-.032],[.99,-.005],[.977,.018],[.956,.024],[.01,.024]];
@@ -158,6 +185,23 @@ export function props(root,head,FORTUNE){
     ball(ground,0xf6fbff,1.15*s,.038,-.16,.096,.068,.098);
     ball(ground,0xebf7ff,.92*s,.028,-.04,.109,.066,.08);
   }
+  }
+  // Batch only fixed decorations, before attaching the animated shadow.
+  ground.updateMatrixWorld(true);
+  const ornaments=new Map();
+  ground.traverse(m=>{
+    if(m.geometry!==sphere)return;
+    if(!ornaments.has(m.material))ornaments.set(m.material,[]);
+    ornaments.get(m.material).push(m);
+  });
+  for(const [material,parts] of ornaments){
+    if(parts.length<2)continue;
+    const batch=new T.InstancedMesh(sphere,material,parts.length);
+    parts.forEach((part,i)=>{
+      batch.setMatrixAt(i,part.matrixWorld);
+      part.removeFromParent();
+    });
+    ground.add(batch);
   }
   const shade=ball(ground,FORTUNE?0x511322:0x9eb5c4,0,.035,0,.819,.023,.496);
   const lens=group();
@@ -190,5 +234,5 @@ export function props(root,head,FORTUNE){
   box(response,0xfff6df,0,0,0,.825,.419,.105,.05);
   ball(response,cream,-.267,-.23,0,.068);
   const dots=[-1,0,1].map(s=>ball(response,red,.188*s,0,.063,.055));
-  return {ground,glasses,lids,cup,steam,seat,laptop,book,sign,bulb,sparks,sweat,snow,flakes,shade,lens,mail,notes,checks,brush,palette,response,dots,wind};
+  return {ground,glasses,lids,cup,steam,seat,laptop,book,sign,bulb,sparks,sweat,snow,drift,shade,lens,mail,notes,checks,brush,palette,response,dots,wind};
 }

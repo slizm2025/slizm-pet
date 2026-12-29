@@ -517,12 +517,14 @@ final class SantaStateStore {
         let ending = ["Stop", "Interrupt"].contains(snap.event) || snap.state == .celebrate
         if let old {
             let delta = raw.updatedAt - old.snapshot.updatedAt
+            if let turn, turn == old.previousTurn { return false }
             guard delta > 0 || (delta == 0 && ending && !old.ended) else { return false }
             if newTurn && !starting && ending { return false }
             if old.ended && !starting && !ending && !newTurn && turn != nil && old.turn != nil { return false }
             if fromLog && !starting && old.ended && !newTurn { return false }
             if fromLog && !old.fromLog && !newTurn && !ending {
-                if delta < 8 || (old.line.attention && !starting) { return false }
+                let pending = old.line.attention && delta < old.snapshot.lifetime
+                if delta < 8 || (pending && !starting) { return false }
             }
         }
         // Show even a very short tool through the first successful result, without
@@ -562,8 +564,12 @@ final class SantaStateStore {
             }
         }
         let restart = starting || newTurn || (old?.ended == true && !ending)
+        // An unnumbered prompt must not inherit the previous turn's identity.
+        let retire = newTurn || (starting && turn == nil && old?.ended == true)
+        let previousTurn = (retire ? old?.turn : nil) ?? old?.previousTurn
         records[key] = SessionActivity(key: key, snapshot: snap, started: restart ? raw.updatedAt : old?.started ?? raw.updatedAt,
-            project: SantaEvent.projectName(raw.project) ?? old?.project, turn: turn ?? old?.turn, fromLog: fromLog,
+            project: SantaEvent.projectName(raw.project) ?? old?.project, turn: turn ?? (starting ? nil : old?.turn),
+            previousTurn: previousTurn, fromLog: fromLog,
             unclassified: client == nil && (old?.unclassified ?? true))
         return now - raw.updatedAt < snap.lifetime
     }

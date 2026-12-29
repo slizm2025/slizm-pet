@@ -59,6 +59,49 @@ fn event(id: &str, event: &str, state: &str, at: f64) -> Event {
 }
 
 #[test]
+fn expired_attention_does_not_block_fresh_log_work() {
+    for product in [Codex, Antigravity] {
+        let mut store = Store::default();
+        let wait = event(ID, "PermissionRequest", "idle", 100.);
+        assert!(store.accept(product, wait, false, 100.));
+        let work = |at| event(ID, "PreToolUse", "running", at);
+        assert!(!store.accept(product, work(399.), true, 401.));
+        assert!(store.view(401.).tasks.is_empty());
+        assert!(store.accept(product, work(401.), true, 401.));
+        assert_eq!(store.view(401.).phase(), "running");
+    }
+}
+
+#[test]
+fn unnumbered_start_does_not_inherit_the_previous_turn() {
+    let mut store = Store::default();
+    let mut start = event(ID, "UserPromptSubmit", "thinking", 12.);
+    start.turn = None;
+    let mut done = event(ID, "Stop", "celebrate", 15.);
+    done.turn = Some("turn3".into());
+    assert!(store.accept(Codex, event(ID, "Stop", "celebrate", 10.), false, 10.));
+    assert!(store.accept(Codex, start, false, 12.));
+    assert!(!store.accept(Codex, event(ID, "PreToolUse", "reading", 13.), false, 13.));
+    assert!(!store.accept(Codex, event(ID, "Stop", "celebrate", 14.), true, 14.));
+    assert!(store.accept(Codex, done, true, 15.));
+    let view = store.view(15.);
+    assert_eq!(view.phase(), "celebrate");
+    assert_eq!(view.tasks[0].started, 12.);
+}
+
+#[test]
+fn duplicate_prompt_from_hook_keeps_live_log_turn_eligible() {
+    let mut store = Store::default();
+    let prompt = event(ID, "UserPromptSubmit", "thinking", 10.);
+    assert!(store.accept(Codex, prompt, true, 10.));
+    let mut hook = event(ID, "UserPromptSubmit", "thinking", 11.);
+    hook.turn = None;
+    assert!(store.accept(Codex, hook, false, 11.));
+    assert!(store.accept(Codex, event(ID, "Stop", "celebrate", 12.), true, 12.));
+    assert_eq!(store.view(12.).phase(), "celebrate");
+}
+
+#[test]
 fn presentation_skips_only_invisible_heartbeats() {
     let mut s = Store::default();
     s.accept(Codex, event(ID, "PreToolUse", "coding", 10.), false, 10.);
@@ -353,6 +396,20 @@ fn log_tail_privacy_partial_rotation_and_large_header() {
     file.write_all(b"\n").unwrap();
     drop(file);
     assert_eq!(logs.scan(root, now)[0].event, "Stop");
+    let mut file = fs::OpenOptions::new().append(true).open(&path).unwrap();
+    for payload in [
+        json!({"type":"task_started"}),
+        json!({"type":"task_complete","turn_id":"turn2"}),
+        json!({"type":"task_complete","turn_id":"turn3"}),
+    ] {
+        file.write_all(row("event_msg", payload).as_bytes())
+            .unwrap();
+    }
+    drop(file);
+    let batch = logs.scan(root, now);
+    assert_eq!(batch[0].turn, None);
+    assert_eq!(batch[1].turn.as_deref(), Some("turn2"));
+    assert_eq!(batch[2].turn.as_deref(), Some("turn3"));
     for (client, source, origin) in [
         (Cli, "cli", "codex_cli_rs"),
         (Desktop, "vscode", "Codex Desktop"),

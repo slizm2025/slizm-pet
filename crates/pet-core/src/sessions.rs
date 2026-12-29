@@ -82,6 +82,7 @@ impl View {
 struct Record {
     task: Task,
     turn: Option<String>,
+    previous_turn: Option<String>,
     unknown: bool,
     lifetime: f64,
     hold: Option<(&'static str, f64)>,
@@ -197,6 +198,9 @@ impl Store {
         let end = matches!(e.event.as_str(), "Stop" | "Interrupt") || phase == "celebrate";
         if let Some(r) = old {
             let delta = e.updated_at - r.task.updated_at;
+            if turn.is_some() && turn == r.previous_turn {
+                return false;
+            }
             // Millisecond log timestamps can tie. A terminal row wins over work,
             // but never over a different turn or an already accepted terminal.
             if delta < 0. || (delta == 0. && (!end || r.task.ended)) || new_turn && end {
@@ -209,7 +213,8 @@ impl Store {
                 if r.task.ended && !start {
                     return false;
                 }
-                if !r.task.from_log && !end && (delta < 8. || (r.task.priority >= 5 && !start)) {
+                let pending = r.task.priority >= 5 && delta < r.lifetime;
+                if !r.task.from_log && !end && (delta < 8. || (pending && !start)) {
                     return false;
                 }
             }
@@ -264,9 +269,19 @@ impl Store {
                 .and_then(project)
                 .or_else(|| old?.task.project.clone()),
         };
+        // Retire a completed ID on an unnumbered prompt. A live ID might
+        // still belong to this prompt if the log arrived before the hook.
+        let previous_turn = old.and_then(|r| {
+            if new_turn || (start && turn.is_none() && r.task.ended) {
+                r.turn.clone().or_else(|| r.previous_turn.clone())
+            } else {
+                r.previous_turn.clone()
+            }
+        });
         let record = Record {
             task,
-            turn: turn.or_else(|| old?.turn.clone()),
+            turn: turn.or_else(|| old.filter(|_| !start)?.turn.clone()),
+            previous_turn,
             unknown: e.client.is_none() && old.is_none_or(|r| r.unknown),
             lifetime,
             hold,

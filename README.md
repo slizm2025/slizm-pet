@@ -26,6 +26,8 @@ AppKit 负责窗口和气泡，透明 WebKit 中的 Three.js 渲染本地 GLB。
 
 读取、编辑、执行等短动作遇到紧随其后的成功回调时，从工具开始计时最多保留 0.8 秒，再显示整理结果。新的工具、授权、回复、错误、完成和中断不排队。Codex 日志兜底也识别 `item_completed` 中的文件变更和命令失败；单次工具失败不当作整轮任务失败。开启「减少动态效果」后，3D 姿势稳定时停止连续绘制，状态或窗口尺寸变化时恢复绘制。
 
+新请求尚未携带轮次编号时，不沿用上一轮已结束任务的编号。等待授权或回复期间以 Hook 为准；等待满 300 秒后，新的日志活动可恢复任务显示。3D 视图从贴边或隐藏状态恢复时立即绘制最新姿势；WebGL 上下文丢失时显示当前角色的静图，恢复后自动重绘。
+
 「桌宠设置 → 声音通知」默认开启。macOS 和 Windows 均可在「音效与音量」选择轻柔钢琴（默认）、月光竖琴、木琴双音或花园合奏，时长为 1.26 至 1.60 秒。音量有 25%、50%（默认）、75%、100% 四档，不改变系统音量。调整设置时不会自动播放，点「试听」可预听。选择会自动保存。等待授权、等待回复、任务完成或以错误结束时提醒，4 秒内最多一次。启动前的旧事件、动作预览和普通工具步骤不响。[音效来源](Art/Sounds/README.md)
 
 「Codex 本地日志兜底」和「Antigravity 本地日志兜底」默认开启，可独立停用。每 2 秒检查 `$CODEX_HOME/sessions`（默认 `~/.codex/sessions`）今天和昨天的 rollout，以及 `~/.gemini/{antigravity,antigravity-cli,antigravity-ide}/brain/<id>/.system_generated/logs/transcript.jsonl`。每个产品最多读取最近 5 分钟更新的 24 份日志，每份每次最多读取尾部 256 KiB，只在内存保留状态。Antigravity 不需要插件；日志缺失、延迟或超大行会影响识别，工具调用之外的完成状态由模型回复推断，授权等阶段可能缺失。
@@ -87,6 +89,7 @@ npm run package  # 当前平台的安装包、Hook 和模板写入 build/SlizmPe
 ```zsh
 ./build.sh
 npm test  # 动作曲线、颈部逐帧透明度和场景测试；Playwright 使用本机 Chrome
+node Tests/draws.mjs  # 单独复测两款角色待机时的绘制调用和三角形数量，需先运行 npm run scene
 swiftc -parse-as-library Sources/{Santa*,Studio*}.swift Tests/BubbleGallery.swift -o build/gallery
 build/gallery  # 使用 npm test 生成的角色截图渲染四档气泡对照图
 swiftc -parse-as-library Sources/{Santa*,Studio*}.swift Tests/Smoke.swift -o build/smoke

@@ -47,6 +47,7 @@ struct SessionActivity: Equatable {
     let started: TimeInterval
     let project: String?
     let turn: String?
+    let previousTurn: String?
     let fromLog: Bool
     var unclassified = false
     var ended: Bool { ["Stop", "Interrupt"].contains(snapshot.event) || snapshot.state == .celebrate }

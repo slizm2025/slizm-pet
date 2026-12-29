@@ -9,7 +9,7 @@
     "bundle": "npm run scene && cargo build --locked --profile hooks -p pet-hooks && tauri build --ci -- --locked",
     "package": "npm run bundle && node Scripts/package.mjs",
     "test:hooks": "cargo build --locked -p pet-hooks --features isolated --target-dir build/isolated && node Tests/hooks.mjs --rust",
-    "test": "node Tests/motion.mjs && node Tests/neck.mjs && node Tests/scene.mjs && node Tests/panels.mjs"
+    "test": "node Tests/motion.mjs && node Tests/draws.mjs && node Tests/neck.mjs && node Tests/scene.mjs && node Tests/panels.mjs"
   },
   "dependencies": {
     "three": "0.187.0"

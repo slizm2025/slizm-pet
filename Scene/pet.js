@@ -59,6 +59,7 @@ function reach(upper,lower,hand,target,side){
 function release(root){
   const resources=new Set();
   root.traverse(obj=>{
+    if(obj.isInstancedMesh)resources.add(obj);
     if(obj.geometry)resources.add(obj.geometry);
     if(obj.skeleton)resources.add(obj.skeleton);
     for(const material of [].concat(obj.material??[])){
@@ -80,7 +81,7 @@ export function mount(canvas,FORTUNE,hostBridge=window.hostBridge??window.webkit
   const motion=mixer(modes),{weights,age}=motion;
   const controller=new AbortController();
   const {signal}=controller;
-  let renderer,next=0;
+  let renderer,next=0,lost=false;
   const scene=new T.Scene();
   function dispose(){
     if(signal.aborted)return;
@@ -177,9 +178,21 @@ async function start(){
     if(opts.state && !modes.includes(opts.state))return;
     if((opts.state && config.state!==opts.state) || (opts.quiet!==undefined && config.quiet!==opts.quiet))elapsed=0;
     if(opts.wave && time-gesture>1.18)gesture=time;
-    if(opts.visible && !config.visible)last=0;
+    const resume=opts.visible && !config.visible;
     Object.assign(config,opts);
-    if(config.visible && !next)next=requestAnimationFrame(tick);
+    if(!config.visible){
+      cancelAnimationFrame(next);next=0;
+      return;
+    }
+    if(lost)return;
+    // WebKit can defer callbacks queued before docking. Paint the latest pose
+    // on reveal, then let the normal frame loop take over.
+    if(resume){
+      const now=performance.now();
+      animate(clamp((now-last)/1000,0,.2));last=now;
+      if(settled())return;
+    }
+    if(!next)next=requestAnimationFrame(tick);
   }
   function animate(dt){
     elapsed+=dt;time+=dt;
@@ -302,10 +315,7 @@ async function start(){
     show(p.palette,drawing);p.palette.position.set(-.349,.374+.026*breathe,.7);
     p.shade.scale.x=.84+.22*rest-jump;
     p.snow.visible=config.snow&&!q;
-    if(p.snow.visible)p.flakes.forEach((f,i)=>{
-      f.position.set(1.83*sin(39*i+.16*t),3.94-((i*1.51+t*(.21+.05*(i%4)))%4.1),FORTUNE||i%4?-1:1.5);
-      f.rotation.set(t*.92+i,0,t*1.25+i);
-    });
+    if(p.snow.visible)p.drift(t);
     p.sparks.forEach((star,i)=>{
       const a=(i-3)*.5;show(star,celebrate*(q?1:smooth((age.celebrate-.21-.035*abs(i-3))/.33)));
       star.position.set(((FORTUNE?1.68:1.78)+.084*cheer)*sin(a),2.02+1.76*cos(a)+.062*energy*sin(i+t*3),-.32);
@@ -363,7 +373,7 @@ async function start(){
   // Let the mixer and head follow finish, then stop scheduling frames entirely.
   function settled(){return config.quiet && !automatic && elapsed>=1.2}
   function tick(ms){
-    next=0;if(!config.visible)return;
+    next=0;if(lost||!config.visible)return;
     const calm=!config.drag&&['idle','sleep'].includes(config.state)&&elapsed>1&&time-gesture>1.5;
     const fps=calm?(config.state==='sleep'?10:22):40;
     if(settled() || ms-last>=1000/fps-1){animate(clamp((ms-last)/1000,0,.2));last=ms}
@@ -383,7 +393,23 @@ async function start(){
     canvas.ondblclick=()=>{automatic=true;yaw=0;update({})};
   }
   window.pet={dispose,update:opts=>{automatic=false;update(opts)},status:()=>({...config,iris:iris.toArray(),weights:{...weights},time,yaw,bones:Object.keys(joints).length})};
-  animate(0);next=requestAnimationFrame(tick);
-  hostBridge?.postMessage('ready');
+  function suspend(){
+    if(lost)return;
+    lost=true;
+    cancelAnimationFrame(next);next=0;
+    hostBridge?.postMessage('context-lost');
+  }
+  function ready(){
+    lost=false;
+    // Three has rebuilt its context. Redraw even a parked reduced-motion pose.
+    if(config.visible){
+      animate(0);
+      if(!next&&!settled())next=requestAnimationFrame(tick);
+    }
+    hostBridge?.postMessage('ready');
+  }
+  canvas.addEventListener('webglcontextlost',suspend,{signal});
+  canvas.addEventListener('webglcontextrestored',ready,{signal});
+  if(renderer.getContext().isContextLost())suspend();else ready();
 }
 }

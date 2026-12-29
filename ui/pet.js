@@ -85,6 +85,13 @@ window.present=(skin,state)=>{
       if(settled||lastMask===-Infinity||(tracking&&!dragging&&performance.now()-lastMask>=120))sendMask(source);
     },
     postMessage(message){
+      if(message==='context-lost'){
+        lastMask=-Infinity;
+        still.hidden=false;
+        staticMask();
+        invoke('scene_status',{message});
+        return;
+      }
       if(message!=='ready'){
         canvas.remove();
         invoke('scene_status',{message});

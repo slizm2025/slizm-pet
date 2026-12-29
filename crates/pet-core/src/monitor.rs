@@ -293,8 +293,13 @@ impl Cursor {
             if !(-5.0..=360.).contains(&(now - updated_at)) {
                 continue;
             }
-            if let Some(turn) = p.turn_id.as_deref().and_then(identifier) {
-                self.turn = Some(turn);
+            let turn = p.turn_id.as_deref().and_then(identifier);
+            // A late terminal may belong to the previous turn. Forward its ID
+            // for validation without relabelling subsequent unnumbered work.
+            if event == "UserPromptSubmit"
+                || (turn.is_some() && !matches!(event, "Stop" | "Interrupt"))
+            {
+                self.turn = turn.clone();
             }
             if initial {
                 batch.clear();
@@ -306,7 +311,7 @@ impl Cursor {
                 updated_at,
                 session: Some(id.into()),
                 project: self.project.clone(),
-                turn: self.turn.clone(),
+                turn: turn.or_else(|| self.turn.clone()),
                 client: self.client,
             });
         }

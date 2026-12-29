@@ -244,10 +244,13 @@ final class SessionLogMonitor {
                 guard let (state, label, name) = row.activity,
                       let time = iso.date(from: row.timestamp) ?? seconds.date(from: row.timestamp),
                       (-5...360).contains(now.timeIntervalSince(time)) else { return }
-                cursor.turn = SantaEvent.identifier(row.payload.turn_id) ?? cursor.turn
+                let turn = SantaEvent.identifier(row.payload.turn_id)
+                if name == "UserPromptSubmit" || (turn != nil && name != "Stop" && name != "Interrupt") {
+                    cursor.turn = turn
+                }
                 if initial { batch.removeAll(keepingCapacity: true) }
                 batch.append(SantaEvent(state: state, label: label, event: name, updatedAt: time.timeIntervalSince1970,
-                                        session: id, project: cursor.project, turn: cursor.turn, client: cursor.client))
+                                        session: id, project: cursor.project, turn: turn ?? cursor.turn, client: cursor.client))
             }
             cursor.tail = tail
             next[url] = cursor

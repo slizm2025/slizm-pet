@@ -90,6 +90,14 @@ try{
   await page.goto(new URL('../build/Fortune.html',import.meta.url).href);
   await page.waitForFunction(()=>messages.length);
   assert.deepEqual(await page.evaluate(()=>[messages,document.body.className]),[[tauri?'tauri:ready':'swift:ready'],'']);
+  assert(await page.evaluate(()=>{
+    pet.update({visible:false});
+    const hidden=pet.status().time;
+    pet.update({state:'running'});
+    if(pet.status().time!==hidden)return false;
+    pet.update({visible:true});
+    return pet.status().time>hidden && pet.status().weights.running>0;
+  }));
   await page.evaluate(()=>pet.update({quiet:true,state:'coding'}));
   await page.waitForFunction(()=>pet.status().weights.coding>.99999);
   await page.waitForTimeout(800);
@@ -134,6 +142,18 @@ try{
  await shell.waitForFunction(()=>window.bits?.length===512 && bits[260]&1);
  assert.equal(await shell.evaluate(()=>bits[0]),0);
  inspect(await shell.screenshot({omitBackground:true}));
+ await shell.waitForFunction(()=>pet.status().weights.idle>.99999);
+ await shell.waitForTimeout(1300);
+ await shell.evaluate(()=>{
+   window.loss=document.querySelector('canvas').getContext('webgl2').getExtension('WEBGL_lose_context');
+   loss.loseContext();
+ });
+ await shell.waitForFunction(()=>!document.images[0].hidden && log.at(-1)==='context-lost',null,{timeout:4000});
+ inspect(await shell.screenshot({omitBackground:true}));
+ await shell.evaluate(()=>configure({state:'reading',busy:true,quiet:true,snow:false}));
+ await shell.evaluate(()=>loss.restoreContext());
+ await shell.waitForFunction(()=>document.images[0].hidden && log.at(-1)==='ready' && pet.status().weights.reading>.995);
+ inspect(await shell.screenshot({omitBackground:true}));
  await shell.mouse.click(94,94);
  await shell.mouse.click(94,94,{button:'right'});
  await shell.evaluate(()=>present('studio','sleep'));
@@ -147,7 +167,7 @@ try{
  await shell.setViewportSize({width:188,height:188});
  await shell.evaluate(()=>present('fortune','active'));
  await shell.waitForFunction(()=>window.pet?.status().bones===23);
- assert.deepEqual(await shell.evaluate(()=>log),['loaded','ready','press','release','menu','ready']);
+ assert.deepEqual(await shell.evaluate(()=>log),['loaded','ready','context-lost','ready','press','release','menu','ready']);
  assert.deepEqual(errors,[]);
- console.log('PASS shell: cancelled load, hit mask, pointer capture, menu, sleep, edge and wake');
+ console.log('PASS shell: cancelled load, hit mask, context recovery, pointer capture, menu, sleep, edge and wake');
 }finally{await browser.close()}
